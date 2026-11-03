@@ -40,6 +40,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
     <form name="checkout" method="post" class="checkout woocommerce-checkout" action="<?php echo esc_url( wc_get_checkout_url() ); ?>" enctype="multipart/form-data">
         <input type="hidden" name="wpfnl_step_id" value="<?php echo esc_attr( get_the_ID() ); ?>" />
+        <input type="hidden" name="wpfnl_needs_shipping" class="wpfnl-needs-shipping" value="<?php echo ( WC()->cart && WC()->cart->needs_shipping_address() ) ? '1' : '0'; ?>" />
 
         <div class="multistep-wrapper" id="rex-checkout-tabs">
             <?php if ( WC()->cart && WC()->cart->needs_shipping_address() ) : ?>

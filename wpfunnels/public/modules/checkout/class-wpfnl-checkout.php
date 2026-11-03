@@ -2110,6 +2110,19 @@ class Module extends Wpfnl_Frontend_Module
 			return $fragments;
 		}
 
+		// The customer details only need rebuilding when the cart starts or stops needing
+		// a shipping address, which adds or removes the shipping form and checkout steps.
+		// Replacing them on every refresh throws away the fields' DOM, so field plugins
+		// lose their state and bindings, such as the Checkout Field Editor conditional
+		// rules. The form's `wpfnl_needs_shipping` input holds the state it was rendered
+		// with, and its fragment carries the current state forward.
+		$needs_shipping                     = WC()->cart->needs_shipping_address() ? '1' : '0';
+		$fragments['.wpfnl-needs-shipping'] = '<input type="hidden" name="wpfnl_needs_shipping" class="wpfnl-needs-shipping" value="' . esc_attr( $needs_shipping ) . '" />';
+
+		if ( $needs_shipping === $this->get_posted_needs_shipping() ) {
+			return $fragments;
+		}
+
 		// Re-initialize actions for billing and shipping form rendering
 		add_filter( 'woocommerce_locate_template', array( new Wpfnl_Public(), 'wpfunnels_woocommerce_locate_template' ), 20, 3 );
 		remove_all_actions( 'woocommerce_checkout_billing' );
@@ -2492,6 +2505,28 @@ class Module extends Wpfnl_Frontend_Module
 		wp_parse_str( wp_unslash( $_POST['post_data'] ), $post_data );
 
 		return ! empty( $post_data['wpfnl_step_id'] );
+	}
+
+
+	/**
+	 * Get the shipping address state the posted checkout form was last rendered with.
+	 *
+	 * @return string|null '1' or '0' from the `wpfnl_needs_shipping` input, or null when the form has none.
+	 * @since 3.14.0
+	 */
+	private function get_posted_needs_shipping() {
+		if ( empty( $_POST['post_data'] ) ) {
+			return null;
+		}
+
+		$post_data = array();
+		wp_parse_str( wp_unslash( $_POST['post_data'] ), $post_data );
+
+		if ( ! isset( $post_data['wpfnl_needs_shipping'] ) ) {
+			return null;
+		}
+
+		return '1' === $post_data['wpfnl_needs_shipping'] ? '1' : '0';
 	}
 
 

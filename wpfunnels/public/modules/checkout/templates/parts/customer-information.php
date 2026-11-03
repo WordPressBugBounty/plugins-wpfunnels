@@ -88,6 +88,10 @@ if ( empty( $wpfnl_default_email ) ) {
 
 			woocommerce_form_field( 'billing_email', $wpfnl_email_field, $wpfnl_default_email );
 
+			foreach ( \WPFunnels\Wpfnl_functions::get_contact_section_fields( $wpfnl_contact_fields ) as $wpfnl_contact_key => $wpfnl_contact_field ) {
+				woocommerce_form_field( $wpfnl_contact_key, $wpfnl_contact_field, $checkout->get_value( $wpfnl_contact_key ) );
+			}
+
 			/**
 			 * Fires once the contact section has rendered billing_email, so integrations can
 			 * append their own contact fields next to it. The modern layouts fire the same

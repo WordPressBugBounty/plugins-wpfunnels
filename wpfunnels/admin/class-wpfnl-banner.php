@@ -54,7 +54,7 @@ class SpecialOccasionBanner
         $this->start_date   = strtotime($start_date);
         $this->end_date     = strtotime($end_date);
 
-        if ('yes' === get_option('_is_show_halloween_26_banner', 'yes')) {
+        if ('yes' === get_option('_is_show_wpf_5th_anniversary_banner', 'yes')) {
             // Hook into the admin_notices action to display the banner
             add_action('admin_notices', [$this, 'display_banner']);
             add_action('admin_head', array($this, 'add_styles'));
@@ -75,7 +75,7 @@ class SpecialOccasionBanner
         // legacy Integrations page (opt-out, older Pro).
         $promotional_notice_pages   = ['dashboard', 'plugins', 'wpfunnels_page_store_checkout','wpfunnels_page_wp_funnels', 'wpfunnels_page_wpfunnels_integrations', 'wpfunnels_page_wpfnl_automations', 'wpfunnels_page_edit_funnel', 'wpfunnels_page_wpfnl_settings'];
         $current_date_time          = current_time('timestamp');
-        $discount                   = '30% OFF';
+        $discount                   = '50% OFF';
 
         if (!in_array($screen->id, $promotional_notice_pages)) {
             return;
@@ -84,45 +84,40 @@ class SpecialOccasionBanner
         if ($current_date_time < $this->start_date || $current_date_time > $this->end_date) {
             return;
         }
+
+        // Pro users already own WPFunnels; Mail Mint free shows its own banner for them.
+        if (\WPFunnels\Wpfnl_functions::is_wpfnl_pro_activated()) {
+            return;
+        }
     ?>
         <div class="gwpf-promotional-notice <?php echo esc_attr($this->occasion); ?>-banner notice wp-exclude-emoji">
             <div class="gwpf-tb__notification">
                 <div class="banner-overflow">
-                    <section class="gwpf-promotional-banner" aria-label="<?php esc_attr_e('Halloween sale', 'wpfunnels'); ?>">
+                    <section class="gwpf-promotional-banner" aria-label="<?php esc_attr_e('WPFunnels 5th anniversary sale', 'wpfunnels'); ?>">
                         <div class="gwpf-container">
                             <div class="promotional-banner">
                                 <div class="banner-content">
-                                    <p class="banner-text banner-text--occasion">
-                                        <span class="banner-emoji" aria-hidden="true">👻</span>
+                                    <p class="banner-text">
+                                        <span><?php esc_html_e('Celebrating The 5th Anniversary Of WPFunnels!!', 'wpfunnels'); ?></span>
+                                        <span class="banner-emoji" aria-hidden="true">🔥</span>
                                         <span>
                                             <?php
                                             printf(
-                                                /* translators: %s: "Halloween" highlighted. */
-                                                esc_html__('Spooktacular %s Sale!', 'wpfunnels'),
-                                                '<span class="highlighted-text">' . esc_html__('Halloween', 'wpfunnels') . '</span>'
+                                                /* translators: 1: discount amount, e.g. "50% OFF". 2: product names. */
+                                                esc_html__('Special Offer - %1$s On %2$s', 'wpfunnels'),
+                                                '<span class="discount-text">' . esc_html($discount) . '</span>',
+                                                esc_html__('WPFunnels & Mail Mint.', 'wpfunnels')
                                             );
                                             ?>
                                         </span>
-                                        <span class="banner-emoji" aria-hidden="true">🎃</span>
-                                    </p>
-
-                                    <p class="banner-text banner-text--offer">
-                                        <?php
-                                        printf(
-                                            /* translators: 1: discount amount, e.g. "30% OFF". 2: product name. */
-                                            esc_html__('Flat %1$s On %2$s', 'wpfunnels'),
-                                            '<span class="discount-text">' . esc_html($discount) . '</span>',
-                                            '<strong>' . esc_html__('WPFunnels!', 'wpfunnels') . '</strong>'
-                                        );
-                                        ?>
                                     </p>
 
                                     <a href="<?php echo esc_url($this->btn_link); ?>" class="cta-button" target="_blank" rel="noopener noreferrer">
                                         <?php
-                                        /* translators: %s: discount amount, e.g. "30% OFF". */
+                                        /* translators: %s: discount amount, e.g. "50% OFF". */
                                         printf(esc_html__('Get %s', 'wpfunnels'), esc_html($discount));
                                         ?>
-                                        <svg width="12" height="12" fill="none" viewBox="0 0 12 12" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path fill="currentColor" stroke="currentColor" stroke-width=".5" d="M11 1.781v8.438a.781.781 0 11-1.563 0V3.667l-7.103 7.104a.781.781 0 01-1.105-1.105l7.104-7.104H1.78A.781.781 0 111.78 1h8.438a.781.781 0 01.78.781z"/></svg>
+                                        <svg width="12" height="10" fill="none" viewBox="0 0 12 10" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M1 5h10m0 0L7 1m4 4L7 9"/></svg>
                                     </a>
                                 </div>
                             </div>
@@ -186,10 +181,13 @@ class SpecialOccasionBanner
             .gwpf-promotional-banner {
                 position: relative;
                 z-index: 1111;
-                background-color: #2B1067;
+                background-color: #3C1F7D;
                 background-image:
-                    linear-gradient(90deg, #7047B7 0, rgba(43, 16, 103, 0) 150px),
-                    linear-gradient(270deg, #4E2C90 0, rgba(43, 16, 103, 0) 220px);
+                    url("<?php echo esc_url(WPFNL_URL . 'admin/assets/images/promotional/wpf-anniversary-confetti-left.png'); ?>"),
+                    url("<?php echo esc_url(WPFNL_URL . 'admin/assets/images/promotional/wpf-anniversary-confetti-right.png'); ?>");
+                background-position: left center, right center;
+                background-size: auto 100%;
+                background-repeat: no-repeat;
                 font-family: 'Inter', sans-serif;
             }
             .gwpf-promotional-banner * {
@@ -213,7 +211,7 @@ class SpecialOccasionBanner
                 align-items: center;
                 justify-content: center;
                 flex-wrap: wrap;
-                column-gap: 24px;
+                column-gap: 30px;
                 row-gap: 8px;
             }
             .gwpf-promotional-banner .banner-text {
@@ -230,45 +228,32 @@ class SpecialOccasionBanner
                 letter-spacing: 0;
                 color: #fff;
             }
-            .gwpf-promotional-banner .banner-text--offer {
-                display: inline-block;
-            }
             .gwpf-promotional-banner .banner-emoji {
                 font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-                font-size: 18px;
+                font-size: 16px;
                 line-height: 1;
                 flex: none;
             }
-            .gwpf-promotional-banner .highlighted-text {
-                color: #EE8134;
-                font-size: 18px;
-                font-weight: 800;
-            }
             .gwpf-promotional-banner .discount-text {
-                color: #24EC2C;
-                font-size: 18px;
-                font-weight: 800;
-            }
-            .gwpf-promotional-banner .banner-text strong {
-                color: #fff;
+                color: #EE8134;
                 font-weight: 700;
             }
 
             /* ---cta--- */
             .gwpf-promotional-banner .cta-button {
-                margin-left: 30px;
-                padding: 0 0 3px;
+                padding: 8px 16px;
                 display: inline-flex;
                 align-items: center;
-                gap: 8px;
-                color: #EE8134;
-                font-size: 15px;
+                gap: 6px;
+                color: #3C1F7D;
+                font-size: 14px;
                 font-weight: 700;
-                line-height: 1.2;
+                line-height: 1.15;
                 letter-spacing: 0;
                 text-decoration: none;
-                border-bottom: 2px solid #EE8134;
-                background: transparent;
+                border: none;
+                border-radius: 100px;
+                background: #fff;
                 box-shadow: none;
                 flex: none;
                 transition: all .3s ease;
@@ -280,13 +265,13 @@ class SpecialOccasionBanner
             .gwpf-promotional-banner .cta-button:hover,
             .gwpf-promotional-banner .cta-button:focus,
             .gwpf-promotional-banner .cta-button:visited {
-                color: #EE8134;
+                color: #3C1F7D;
                 text-decoration: none;
                 box-shadow: none;
                 outline: none;
             }
             .gwpf-promotional-banner .cta-button:hover svg {
-                transform: translate(3px, -3px);
+                transform: translateX(3px);
             }
 
             .gwpf-tb__notification .close-promotional-banner {

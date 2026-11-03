@@ -84,6 +84,9 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 		 * section calls it before this template runs, so a late woocommerce_checkout_fields
 		 * filter cannot remove the field — it has to come out of the local copy here.
 		 */
+		// Companion email fields, such as a "Confirm email", render with it in the
+		// contact section, see Wpfnl_functions::get_contact_section_fields().
+		$fields = array_diff_key( $fields, \WPFunnels\Wpfnl_functions::get_contact_section_fields( $fields ) );
 		unset( $fields['billing_email'] );
 
 		foreach ( $fields as $key => $field ) {

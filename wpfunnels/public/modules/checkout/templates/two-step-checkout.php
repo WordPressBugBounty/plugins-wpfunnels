@@ -118,6 +118,7 @@ if( ! is_user_logged_in() && 'no' === get_option( 'woocommerce_enable_checkout_l
 
 	<form name="checkout" method="post" class="checkout woocommerce-checkout sfvafv <?php echo $loged_in_cls.' '.$create_acc_field; ?>" action="<?php echo esc_url( wc_get_checkout_url() ); ?>" enctype="multipart/form-data">
 		<input type="hidden" name="wpfnl_step_id" value="<?php echo esc_attr( get_the_ID() ); ?>" />
+		<input type="hidden" name="wpfnl_needs_shipping" class="wpfnl-needs-shipping" value="<?php echo ( WC()->cart && WC()->cart->needs_shipping_address() ) ? '1' : '0'; ?>" />
 
 		<?php if ( $checkout->get_checkout_fields() ) : ?>
 

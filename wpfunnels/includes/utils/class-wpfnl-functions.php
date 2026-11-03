@@ -291,6 +291,46 @@ class Wpfnl_functions {
 
 
 	/**
+	 * Get the billing fields that render next to billing_email in the checkout contact section.
+	 *
+	 * Every layout moves billing_email out of the billing fieldset into the contact section.
+	 * Other email fields, such as a "Confirm email" added with a checkout field editor, are
+	 * meant to sit with it, so they move along instead of being left behind in the billing
+	 * fieldset, which "Use same address for billing" can also hide.
+	 *
+	 * @param array $billing_fields Billing checkout fields.
+	 *
+	 * @return array Fields keyed by name, in their billing field order, without billing_email.
+	 * @since 3.14.0
+	 */
+	public static function get_contact_section_fields( $billing_fields ) {
+		$contact_fields = array();
+
+		if ( ! is_array( $billing_fields ) || ! isset( $billing_fields['billing_email'] ) ) {
+			return $contact_fields;
+		}
+
+		foreach ( $billing_fields as $key => $field ) {
+			if ( 'billing_email' !== $key && isset( $field['type'] ) && 'email' === $field['type'] ) {
+				$contact_fields[ $key ] = $field;
+			}
+		}
+
+		/**
+		 * Filters the billing fields rendered next to billing_email in the checkout contact section.
+		 *
+		 * @param array $contact_fields Fields keyed by name.
+		 * @param array $billing_fields Billing checkout fields.
+		 *
+		 * @since 3.14.0
+		 */
+		$contact_fields = apply_filters( 'wpfunnels/checkout_contact_section_fields', $contact_fields, $billing_fields );
+
+		return is_array( $contact_fields ) ? $contact_fields : array();
+	}
+
+
+	/**
 	 * Get a posted generic step id, unless it belongs to an offer step.
 	 *
 	 * Upsell/downsell requests post `step_id` too (accept/reject, gateway calls,

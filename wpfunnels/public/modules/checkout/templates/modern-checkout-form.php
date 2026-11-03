@@ -156,6 +156,7 @@ if ( ! $checkout->is_registration_enabled() && $checkout->is_registration_requir
 
 		<form name="checkout" method="post" class="checkout woocommerce-checkout <?php echo esc_attr( $loged_in_cls . ' ' . $create_acc_field ); ?>" action="<?php echo esc_url( wc_get_checkout_url() ); ?>" enctype="multipart/form-data">
 			<input type="hidden" name="wpfnl_step_id" value="<?php echo esc_attr( get_the_ID() ); ?>" />
+			<input type="hidden" name="wpfnl_needs_shipping" class="wpfnl-needs-shipping" value="<?php echo ( WC()->cart && WC()->cart->needs_shipping_address() ) ? '1' : '0'; ?>" />
 
 			<?php if ( $checkout->get_checkout_fields() ) : ?>
 
@@ -186,6 +187,9 @@ if ( ! $checkout->is_registration_enabled() && $checkout->is_registration_requir
 											$billing_email_field['class'] = array( 'form-row-fill' );
 										}
 										woocommerce_form_field( 'billing_email', $billing_email_field, $default_email );
+										foreach ( \WPFunnels\Wpfnl_functions::get_contact_section_fields( $checkout_fields ) as $contact_key => $contact_field ) {
+											woocommerce_form_field( $contact_key, $contact_field, $checkout->get_value( $contact_key ) );
+										}
 
 										// Signals form-billing.php that the contact section owns billing_email, so
 										// the billing fieldset skips it instead of emitting a second input with
@@ -265,6 +269,11 @@ if ( ! $checkout->is_registration_enabled() && $checkout->is_registration_requir
 											<?php echo esc_html( apply_filters( 'wpfunnels_logged_in_customer_info_text', sprintf( __( 'Welcome Back %1$s (%2$s)', 'wpfnl' ), $current_user_name, $current_user_email ) ) ); ?>
 											<div><input type="hidden" class="wpfnl-email-address" id="billing_email" name="billing_email" value="<?php echo esc_attr( $current_user_email ); ?>"/></div>
 										</div>
+										<?php
+										foreach ( \WPFunnels\Wpfnl_functions::get_contact_section_fields( $checkout_fields ) as $contact_key => $contact_field ) {
+											woocommerce_form_field( $contact_key, $contact_field, $checkout->get_value( $contact_key ) );
+										}
+										?>
 										<?php do_action( 'wpfunnels/modern_checkout_email_rendered' ); ?>
 									<?php } ?>
 								</div>

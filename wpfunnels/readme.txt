@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.1
 Requires PHP: 7.4
-Stable tag: 3.13.6
+Stable tag: 3.13.7
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -41,6 +41,9 @@ Increase the average order value instantly.
 Add checkout offers to maximize revenue per transaction.
 
 <em>You can learn more details about these in the next section.</em>
+
+Celebrating the 5th Anniversary of WPFunnels! 🎉
+<a href="https://getwpfunnels.com/pricing/?utm_source=wpf-repo-cta&utm_medium=wp-repo&utm_campaign=5yearsofwpf" target="_blank"> 👉 Enjoy 50% OFF on WPFunnels Pro!</a>
 
 <a href="https://getwpfunnels.com/resources/" target="_blank"> Documentation</a> | <a href="https://www.youtube.com/channel/UCIDB7eo-kCAVXRG4xKG-GCQ/playlists" target="_blank">Video Tutorials</a> | <a href="https://www.facebook.com/groups/wpfunnels/" target="_blank">Join our Facebook Community</a>
 
@@ -576,6 +579,11 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.7 (2026-11-03) =
+* Improvement: Asks for confirmation before deleting logs.
+* Improvement: Extra email fields such as "Confirm email" are shown with the email field in the checkout contact section, so "Use same address for billing" no longer hides them.
+* Fix: Checkout fields were re-rendered on every order review refresh, which broke conditional logic from checkout field editor plugins on funnel checkouts.
+
 = 3.13.6 (2026-10-28) =
 * Security: Upsell and downsell offers accepting any product, quantity or discounted price instead of the product configured on the offer step, and being accepted more than once per order.
 * Security: Order details being exposed on upsell and downsell offer pages, and offer charges being triggered, by visitors who do not own the order.
