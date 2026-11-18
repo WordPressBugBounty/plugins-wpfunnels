@@ -46,6 +46,7 @@ class SpecialOccasionBanner
      * @param string $occasion   The occasion identifier.
      * @param string $start_date The start date and time for displaying the banner.
      * @param string $end_date   The end date and time for displaying the banner.
+     * @param string $btn_link   The CTA link.
      */
     public function __construct($occasion, $start_date, $end_date, $btn_link = '#')
     {
@@ -54,11 +55,28 @@ class SpecialOccasionBanner
         $this->start_date   = strtotime($start_date);
         $this->end_date     = strtotime($end_date);
 
-        if ('yes' === get_option('_is_show_wpf_5th_anniversary_banner', 'yes')) {
+        if ('yes' === get_option('_is_show_black_friday_26_banner', 'yes')) {
             // Hook into the admin_notices action to display the banner
             add_action('admin_notices', [$this, 'display_banner']);
             add_action('admin_head', array($this, 'add_styles'));
         }
+    }
+
+    /**
+     * Calculate time remaining until the sale ends.
+     *
+     * @return array Time remaining in days, hours, minutes and seconds, zero-padded.
+     */
+    private function get_countdown()
+    {
+        $diff = max(0, $this->end_date - current_time('timestamp'));
+
+        return [
+            'days'  => sprintf('%02d', floor($diff / (60 * 60 * 24))),
+            'hours' => sprintf('%02d', floor(($diff % (60 * 60 * 24)) / (60 * 60))),
+            'mins'  => sprintf('%02d', floor(($diff % (60 * 60)) / 60)),
+            'secs'  => sprintf('%02d', $diff % 60),
+        ];
     }
 
     /**
@@ -75,7 +93,6 @@ class SpecialOccasionBanner
         // legacy Integrations page (opt-out, older Pro).
         $promotional_notice_pages   = ['dashboard', 'plugins', 'wpfunnels_page_store_checkout','wpfunnels_page_wp_funnels', 'wpfunnels_page_wpfunnels_integrations', 'wpfunnels_page_wpfnl_automations', 'wpfunnels_page_edit_funnel', 'wpfunnels_page_wpfnl_settings'];
         $current_date_time          = current_time('timestamp');
-        $discount                   = '50% OFF';
 
         if (!in_array($screen->id, $promotional_notice_pages)) {
             return;
@@ -89,48 +106,87 @@ class SpecialOccasionBanner
         if (\WPFunnels\Wpfnl_functions::is_wpfnl_pro_activated()) {
             return;
         }
+
+        $countdown        = $this->get_countdown();
+        $countdown_labels = [
+            'days'  => __('Day', 'wpfunnels'),
+            'hours' => __('Hr', 'wpfunnels'),
+            'mins'  => __('Min', 'wpfunnels'),
+            'secs'  => __('Sec', 'wpfunnels'),
+        ];
     ?>
         <div class="gwpf-promotional-notice <?php echo esc_attr($this->occasion); ?>-banner notice wp-exclude-emoji">
-            <div class="gwpf-tb__notification">
-                <div class="banner-overflow">
-                    <section class="gwpf-promotional-banner" aria-label="<?php esc_attr_e('WPFunnels 5th anniversary sale', 'wpfunnels'); ?>">
-                        <div class="gwpf-container">
-                            <div class="promotional-banner">
-                                <div class="banner-content">
-                                    <p class="banner-text">
-                                        <span><?php esc_html_e('Celebrating The 5th Anniversary Of WPFunnels!!', 'wpfunnels'); ?></span>
-                                        <span class="banner-emoji" aria-hidden="true">🔥</span>
-                                        <span>
-                                            <?php
-                                            printf(
-                                                /* translators: 1: discount amount, e.g. "50% OFF". 2: product names. */
-                                                esc_html__('Special Offer - %1$s On %2$s', 'wpfunnels'),
-                                                '<span class="discount-text">' . esc_html($discount) . '</span>',
-                                                esc_html__('WPFunnels & Mail Mint.', 'wpfunnels')
-                                            );
-                                            ?>
-                                        </span>
-                                    </p>
+            <section class="wpfnl-bf-banner" aria-label="<?php esc_attr_e('WPFunnels Black Friday offer', 'wpfunnels'); ?>">
+                <div class="wpfnl-bf-banner__content">
+                    <figure class="wpfnl-bf-banner__logo">
+                        <img src="<?php echo esc_url(WPFNL_URL . 'admin/assets/images/promotional/black-friday.webp'); ?>" alt="<?php esc_attr_e('Black Friday', 'wpfunnels'); ?>" width="87" height="56">
+                    </figure>
 
-                                    <a href="<?php echo esc_url($this->btn_link); ?>" class="cta-button" target="_blank" rel="noopener noreferrer">
-                                        <?php
-                                        /* translators: %s: discount amount, e.g. "50% OFF". */
-                                        printf(esc_html__('Get %s', 'wpfunnels'), esc_html($discount));
-                                        ?>
-                                        <svg width="12" height="10" fill="none" viewBox="0 0 12 10" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M1 5h10m0 0L7 1m4 4L7 9"/></svg>
-                                    </a>
-                                </div>
+                    <div class="wpfnl-bf-banner__text">
+                        <span class="wpfnl-bf-banner__title"><?php esc_html_e('Biggest Sale of The Year', 'wpfunnels'); ?></span>
+                        <span class="wpfnl-bf-banner__offer"><?php esc_html_e('GET 40% OFF!', 'wpfunnels'); ?></span>
+                    </div>
+
+                    <div class="wpfnl-bf-banner__timer" id="wpfnl-bf-countdown" data-remaining="<?php echo esc_attr(max(0, $this->end_date - $current_date_time)); ?>">
+                        <span class="screen-reader-text"><?php esc_html_e('Offer countdown', 'wpfunnels'); ?></span>
+                        <?php foreach ($countdown_labels as $unit => $label) : ?>
+                            <div class="wpfnl-bf-banner__timer-box">
+                                <span class="wpfnl-bf-banner__timer-num" data-unit="<?php echo esc_attr($unit); ?>"><?php echo esc_html($countdown[$unit]); ?></span>
+                                <span class="wpfnl-bf-banner__timer-unit"><?php echo esc_html($label); ?></span>
                             </div>
-                        </div>
-                    </section>
+                        <?php endforeach; ?>
+                    </div>
+
+                    <a href="<?php echo esc_url($this->btn_link); ?>" class="wpfnl-bf-banner__cta" target="_blank" rel="noopener noreferrer">
+                        <?php esc_html_e('Claim Your Deal', 'wpfunnels'); ?>
+                        <svg width="10" height="10" fill="none" viewBox="0 0 10 10" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.6" d="M1 9L9 1m0 0H2.5M9 1v6.5"/></svg>
+                    </a>
                 </div>
 
                 <button class="close-promotional-banner" type="button" aria-label="<?php esc_attr_e('Close banner', 'wpfunnels'); ?>">
-                    <svg width="12" height="13" fill="none" viewBox="0 0 12 13" xmlns="http://www.w3.org/2000/svg"><path stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 1.97L1 11.96m0-9.99l10 9.99"/></svg>
+                    <svg width="9" height="9" fill="none" viewBox="0 0 8 8" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path stroke="currentColor" stroke-linecap="round" stroke-width="1.2" d="M7.5.5l-7 7m0-7l7 7"/></svg>
                 </button>
-            </div>
+            </section>
         </div>
-        <!-- .gwpf-tb-notification end -->
+        <!-- .gwpf-promotional-notice end -->
+
+        <script>
+            (function() {
+                var timer = document.getElementById('wpfnl-bf-countdown');
+                if (!timer) {
+                    return;
+                }
+
+                var remaining = parseInt(timer.getAttribute('data-remaining'), 10) || 0;
+                var endAt = Date.now() + remaining * 1000;
+                var nodes = {};
+                timer.querySelectorAll('[data-unit]').forEach(function(node) {
+                    nodes[node.getAttribute('data-unit')] = node;
+                });
+
+                function pad(n) {
+                    return n < 10 ? '0' + n : String(n);
+                }
+
+                function tick() {
+                    var diff = Math.max(0, Math.floor((endAt - Date.now()) / 1000));
+                    nodes.days.textContent  = pad(Math.floor(diff / 86400));
+                    nodes.hours.textContent = pad(Math.floor((diff % 86400) / 3600));
+                    nodes.mins.textContent  = pad(Math.floor((diff % 3600) / 60));
+                    nodes.secs.textContent  = pad(diff % 60);
+
+                    if (diff <= 0) {
+                        clearInterval(interval);
+                        var notice = timer.closest('.gwpf-promotional-notice');
+                        if (notice) {
+                            notice.style.display = 'none';
+                        }
+                    }
+                }
+
+                var interval = setInterval(tick, 1000);
+            })();
+        </script>
     <?php
     }
 
@@ -138,185 +194,245 @@ class SpecialOccasionBanner
      * Adds internal CSS styles for the special occasion banners.
      */
     public function add_styles() {
+        $font_url = WPFNL_URL . 'admin/assets/fonts/campaign-font/';
         ?>
         <style type="text/css">
-            .gwpf-tb__notification,
-            .gwpf-tb__notification * {
-                box-sizing: border-box;
+            @font-face {
+                font-family: 'WPFNL Promo Inter';
+                src: url(<?php echo esc_url($font_url . 'Inter-Regular.woff2'); ?>) format('woff2');
+                font-weight: 400;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: 'WPFNL Promo Inter';
+                src: url(<?php echo esc_url($font_url . 'Inter-SemiBold.woff2'); ?>) format('woff2');
+                font-weight: 600;
+                font-style: normal;
+                font-display: swap;
+            }
+
+            @font-face {
+                font-family: 'WPFNL Promo Inter';
+                src: url(<?php echo esc_url($font_url . 'Inter-Bold.woff2'); ?>) format('woff2');
+                font-weight: 700 800;
+                font-style: normal;
+                font-display: swap;
             }
 
             .gwpf-promotional-notice.notice {
                 display: block;
+                width: calc(100% - 20px);
                 background: none;
                 border: none;
                 box-shadow: none;
                 padding: 0;
-                margin: 0;
+                margin: 20px 0;
             }
 
-            .gwpf-tb__notification {
-                width: calc(100% - 20px);
-                margin: 20px 0 20px;
-                position: relative;
-                border: none;
-                box-shadow: none;
-                display: block;
-            }
-
-            .wpfunnels_page_wpfnl_settings .gwpf-tb__notification,
-            .wpfunnels_page_wp_funnels .gwpf-tb__notification {
+            .wpfunnels_page_wpfnl_settings .gwpf-promotional-notice.notice,
+            .wpfunnels_page_wp_funnels .gwpf-promotional-notice.notice {
                 width: calc(100% - 40px);
                 margin: 20px 0 20px 20px;
             }
 
-            .gwpf-tb__notification .banner-overflow {
-                position: relative;
-                width: 100%;
-                z-index: 1;
-                overflow: hidden;
-                border-radius: 6px;
+            .gwpf-promotional-notice .wpfnl-bf-banner,
+            .gwpf-promotional-notice .wpfnl-bf-banner * {
+                box-sizing: border-box;
             }
 
-            /* ---banner style start--- */
-            .gwpf-promotional-banner {
+            /* Measured from the 1920px design: 70px bar, content block centered. */
+            .gwpf-promotional-notice .wpfnl-bf-banner {
                 position: relative;
-                z-index: 1111;
-                background-color: #3C1F7D;
-                background-image:
-                    url("<?php echo esc_url(WPFNL_URL . 'admin/assets/images/promotional/wpf-anniversary-confetti-left.png'); ?>"),
-                    url("<?php echo esc_url(WPFNL_URL . 'admin/assets/images/promotional/wpf-anniversary-confetti-right.png'); ?>");
-                background-position: left center, right center;
-                background-size: auto 100%;
-                background-repeat: no-repeat;
-                font-family: 'Inter', sans-serif;
-            }
-            .gwpf-promotional-banner * {
-                font-family: 'Inter', sans-serif;
-            }
-            .gwpf-promotional-banner .promotional-banner {
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                min-height: 70px;
+                padding: 7px 64px;
+                background: #040317;
                 color: #fff;
-                padding: 15px 50px 15px 20px;
-                min-height: 60px;
-                text-align: center;
-                font-size: 16px;
-                line-height: 1.4;
+                font-family: 'WPFNL Promo Inter', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__content {
                 display: flex;
                 align-items: center;
                 justify-content: center;
             }
-            .gwpf-promotional-banner .banner-content {
-                max-width: 1200px;
-                margin: 0 auto;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                flex-wrap: wrap;
-                column-gap: 30px;
-                row-gap: 8px;
-            }
-            .gwpf-promotional-banner .banner-text {
-                display: inline-flex;
-                align-items: center;
-                flex-wrap: wrap;
-                justify-content: center;
-                gap: 8px;
-                margin: 0;
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__logo {
+                flex-shrink: 0;
+                width: 87px;
+                height: 56px;
+                margin: 0 30px 0 0;
                 padding: 0;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__logo img {
+                display: block;
+                width: 87px;
+                height: 56px;
+                max-width: none;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__text {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                margin-right: 47px;
+                white-space: nowrap;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__title {
                 font-size: 16px;
-                font-weight: 500;
-                line-height: 1.4;
-                letter-spacing: 0;
+                font-weight: 400;
+                line-height: 1.2;
+                letter-spacing: -0.2px;
                 color: #fff;
             }
-            .gwpf-promotional-banner .banner-emoji {
-                font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
-                font-size: 16px;
-                line-height: 1;
-                flex: none;
-            }
-            .gwpf-promotional-banner .discount-text {
-                color: #EE8134;
-                font-weight: 700;
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__offer {
+                font-size: 24px;
+                font-weight: 800;
+                line-height: 1.2;
+                color: #D86F2E;
             }
 
-            /* ---cta--- */
-            .gwpf-promotional-banner .cta-button {
-                padding: 8px 16px;
+            .gwpf-promotional-notice .wpfnl-bf-banner__timer {
+                display: flex;
+                align-items: center;
+                gap: 2px;
+                margin-right: 81px;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__timer-box {
+                display: flex;
+                flex-direction: column;
+                align-items: center;
+                justify-content: center;
+                gap: 7px;
+                width: 54px;
+                height: 50px;
+                background: #0B0A12;
+                border: 1px solid #2E2A6E;
+                border-radius: 4px;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__timer-num {
+                font-size: 20px;
+                font-weight: 700;
+                line-height: 20px;
+                color: #fff;
+                font-variant-numeric: tabular-nums;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__timer-unit {
+                font-size: 12px;
+                font-weight: 400;
+                line-height: 12px;
+                text-transform: uppercase;
+                color: #fff;
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__cta {
                 display: inline-flex;
                 align-items: center;
-                gap: 6px;
-                color: #3C1F7D;
-                font-size: 14px;
-                font-weight: 700;
-                line-height: 1.15;
-                letter-spacing: 0;
+                gap: 12px;
+                height: 38px;
+                padding: 0 19px;
+                font-size: 15px;
+                font-weight: 600;
+                line-height: 1;
+                letter-spacing: -0.15px;
+                color: #000;
                 text-decoration: none;
-                border: none;
-                border-radius: 100px;
-                background: #fff;
+                white-space: nowrap;
+                background: #ffffff;
+                border-radius: 4px;
                 box-shadow: none;
-                flex: none;
-                transition: all .3s ease;
-            }
-            .gwpf-promotional-banner .cta-button svg {
-                display: block;
-                transition: transform .3s ease;
-            }
-            .gwpf-promotional-banner .cta-button:hover,
-            .gwpf-promotional-banner .cta-button:focus,
-            .gwpf-promotional-banner .cta-button:visited {
-                color: #3C1F7D;
-                text-decoration: none;
-                box-shadow: none;
-                outline: none;
-            }
-            .gwpf-promotional-banner .cta-button:hover svg {
-                transform: translateX(3px);
+                transition: background-color .2s ease, transform .15s ease;
             }
 
-            .gwpf-tb__notification .close-promotional-banner {
+            .gwpf-promotional-notice .wpfnl-bf-banner__cta:hover,
+            .gwpf-promotional-notice .wpfnl-bf-banner__cta:focus {
+                color: #000;
+                background: #f0f0f0;
+                text-decoration: none;
+                box-shadow: none;
+                transform: translateY(-1px);
+            }
+
+            .gwpf-promotional-notice .wpfnl-bf-banner__cta:visited {
+                color: #000;
+            }
+
+            .gwpf-promotional-notice .close-promotional-banner {
                 position: absolute;
                 top: 50%;
-                right: 10px;
-                transform: translateY(-50%);
-                background: transparent;
-                border: none;
-                padding: 0;
-                border-radius: 0;
-                cursor: pointer;
-                z-index: 9;
-                width: 30px;
-                height: 30px;
+                right: 33px;
                 display: flex;
                 align-items: center;
                 justify-content: center;
+                width: 30px;
+                height: 30px;
+                margin-top: -15px;
+                padding: 0;
+                color: #7e7e7e;
+                background: transparent;
+                border: none;
+                border-radius: 50%;
+                cursor: pointer;
+                transition: color .2s ease, background .2s ease;
             }
 
-            .gwpf-tb__notification .close-promotional-banner svg {
-                width: 11px;
-                height: 11px;
-                display: block;
+            .gwpf-promotional-notice .close-promotional-banner:hover,
+            .gwpf-promotional-notice .close-promotional-banner:focus {
+                color: #fff;
+                background: rgba(255, 255, 255, .15);
+                outline: none;
             }
 
-            @media only screen and (max-width: 1199px) {
-                .gwpf-promotional-banner .cta-button {
-                    margin-left: 0;
+            @media only screen and (max-width: 1280px) {
+                .gwpf-promotional-notice .wpfnl-bf-banner {
+                    padding: 7px 56px 7px 24px;
+                }
+
+                .gwpf-promotional-notice .wpfnl-bf-banner__text {
+                    margin-right: 28px;
+                }
+
+                .gwpf-promotional-notice .wpfnl-bf-banner__timer {
+                    margin-right: 40px;
+                }
+            }
+
+            @media only screen and (max-width: 1080px) {
+                .gwpf-promotional-notice .wpfnl-bf-banner {
+                    padding: 14px 48px 14px 20px;
+                }
+
+                .gwpf-promotional-notice .wpfnl-bf-banner__content {
+                    flex-wrap: wrap;
+                    gap: 12px 20px;
+                }
+
+                .gwpf-promotional-notice .wpfnl-bf-banner__logo,
+                .gwpf-promotional-notice .wpfnl-bf-banner__text,
+                .gwpf-promotional-notice .wpfnl-bf-banner__timer {
+                    margin-right: 0;
+                }
+
+                .gwpf-promotional-notice .close-promotional-banner {
+                    top: 10px;
+                    right: 8px;
+                    margin-top: 0;
                 }
             }
 
             @media only screen and (max-width: 991px) {
-                .gwpf-tb__notification {
-                    margin: 60px 0 20px;
-                }
-            }
-
-            @media only screen and (max-width: 575px) {
-                .gwpf-promotional-banner .promotional-banner {
-                    padding: 16px 40px;
-                }
-
-                .gwpf-promotional-banner .banner-text {
-                    font-size: 14px;
+                .gwpf-promotional-notice.notice {
+                    margin-top: 60px;
                 }
             }
         </style>

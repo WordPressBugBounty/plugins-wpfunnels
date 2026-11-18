@@ -123,6 +123,10 @@ class Module extends Wpfnl_Frontend_Module
 		add_action( 'wp_ajax_wpfnl_check_email_exists', [$this, 'wpfnl_check_email_exists'] );
 		add_action( 'wp_ajax_nopriv_wpfnl_check_email_exists', [$this, 'wpfnl_check_email_exists'] );
 
+		// Login button in the modern checkout customer-info section.
+		add_action( 'wp_ajax_wpfnl_customer_login', [$this, 'wpfnl_customer_login'] );
+		add_action( 'wp_ajax_nopriv_wpfnl_customer_login', [$this, 'wpfnl_customer_login'] );
+
 		add_action( 'woocommerce_before_calculate_totals', [$this, 'custom_price_to_cart_item'], 9999);
 		add_action( 'woocommerce_before_checkout_form', [$this, 'apply_auto_coupon'], 9999);
 
@@ -1534,6 +1538,116 @@ class Module extends Wpfnl_Frontend_Module
 				'msg'              => $email_exists ? __( 'Email exists', 'wpfnl' ) : __( 'Email not exist', 'wpfnl' ),
 			)
 		);
+	}
+
+
+	/**
+	 * Log a returning customer in from the modern checkout layouts.
+	 *
+	 * Posted by the Login button in the customer-info section with the
+	 * billing email (or username) and the password typed in the password row.
+	 * Uses wp_signon(), so login security plugins hooked into WordPress
+	 * authentication still apply.
+	 *
+	 * @return void
+	 * @since  3.13.8
+	 */
+	public function wpfnl_customer_login() {
+		$nonce = isset( $_POST['security'] ) ? sanitize_text_field( wp_unslash( $_POST['security'] ) ) : '';
+
+		if ( ! $nonce || ! wp_verify_nonce( $nonce, 'wpfnl' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Your session has expired. Please reload the page and try again.', 'wpfnl' ) ) );
+		}
+
+		if ( 'yes' !== get_option( 'woocommerce_enable_checkout_login_reminder' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Logging in during checkout is not allowed.', 'wpfnl' ) ) );
+		}
+
+		if ( is_user_logged_in() ) {
+			wp_send_json_success( array( 'message' => __( 'You are already logged in.', 'wpfnl' ) ) );
+		}
+
+		$username = isset( $_POST['username'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['username'] ) ) ) : '';
+		$password = isset( $_POST['password'] ) ? wp_unslash( $_POST['password'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- passwords are not sanitized.
+
+		if ( '' === $username || '' === trim( $password ) ) {
+			wp_send_json_error( array( 'message' => __( 'Please enter your email address and password.', 'wpfnl' ) ) );
+		}
+
+		$credentials = apply_filters(
+			'woocommerce_login_credentials',
+			array(
+				'user_login'    => $username,
+				'user_password' => $password,
+				'remember'      => true,
+			)
+		);
+
+		$user = wp_signon( $credentials, is_ssl() );
+
+		if ( is_wp_error( $user ) ) {
+			wp_send_json_error( array( 'message' => $this->get_customer_login_error_message( $user ) ) );
+		}
+
+		wp_set_current_user( $user->ID );
+
+		wp_send_json_success( array( 'message' => __( 'You are now logged in.', 'wpfnl' ) ) );
+	}
+
+
+	/**
+	 * Turn a failed wp_signon() into a short message for the checkout.
+	 *
+	 * Core's messages start with "Error:", end with a "Lost your password?"
+	 * link that the checkout already shows beside the button, and suggest
+	 * usernames in a field that asks for an email. Wrong password, unknown
+	 * email and unknown username all get one message. Anything else, such as
+	 * a lockout from a login security plugin, keeps its own text without the
+	 * "Error:" prefix.
+	 *
+	 * @param \WP_Error $error Login error.
+	 *
+	 * @return string
+	 * @since  3.13.8
+	 */
+	private function get_customer_login_error_message( $error ) {
+		$generic = __( 'The email address or password is incorrect.', 'wpfnl' );
+
+		if ( in_array( $error->get_error_code(), array( 'incorrect_password', 'invalid_username', 'invalid_email' ), true ) ) {
+			return $generic;
+		}
+
+		if ( in_array( $error->get_error_code(), array( 'empty_password', 'empty_username' ), true ) ) {
+			return __( 'Please enter your email address and password.', 'wpfnl' );
+		}
+
+		$message = preg_replace( '#^\s*<strong>[^<]*</strong>\s*#i', '', (string) $error->get_error_message() );
+		$message = trim( wp_strip_all_tags( html_entity_decode( $message, ENT_QUOTES, get_bloginfo( 'charset' ) ) ) );
+
+		return $message ? $message : $generic;
+	}
+
+
+	/**
+	 * Text for the customer-info heading label once the entered email has no account.
+	 *
+	 * "Already have an account? Log in" makes no sense for a first-time buyer.
+	 * When an account is required, tell them it is created with the order;
+	 * otherwise return an empty string, which hides the label.
+	 *
+	 * @param \WC_Checkout $checkout WooCommerce checkout.
+	 *
+	 * @return string
+	 * @since  3.13.8
+	 */
+	public function get_new_customer_login_label( $checkout ) {
+		$label = '';
+
+		if ( $checkout && $checkout->is_registration_enabled() && $checkout->is_registration_required() ) {
+			$label = __( 'New here? Your account will be created when you place your order.', 'wpfnl' );
+		}
+
+		return (string) apply_filters( 'wpfunnels/modern_checkout_new_customer_login_label', $label, $checkout );
 	}
 
 

@@ -448,7 +448,7 @@ class Wpfnl
         $this->widget_manager           = Widget_Manager::getInstance()->init();
         $this->page_templates           = new PageTemplates\Manager();
         $this->admin_notice             = new Notice();
-        $this->admin_banner             = new SpecialOccasionBanner('wpf-5th-anniversary', '2026-11-02 00:00:01', '2026-11-16 23:59:59', 'https://getwpfunnels.com/pricing/?utm_source=plugin&utm_medium=dashboard-banner-wpf&utm_campaign=5yearsofwpf');
+        $this->admin_banner             = new SpecialOccasionBanner('black-friday-2026', '2026-11-21 00:00:00', '2026-12-11 23:59:59', 'https://getwpfunnels.com/pricing/?utm_source=plugin&utm_medium=dashboard-banner-wpf&utm_campaign=bfcm2026');
         $this->setup_reminder_banner    = new SetupReminderBanner();
         $this->order_bump_actions       = new Wpfnl_Order_Bump_Action();
         $this->testimonial_actions      = new Wpfnl_Testimonial_Action();

@@ -1906,9 +1906,17 @@
             var $passwordSection = $wrapper.find('.wpfnl-customer-login-section')
             var $createAccountSection = $wrapper.find('.wpfnl-create-account-section')
             var $inlineError = $wrapper.find('.wpfnl-email-inline-error')
-            var hasClickedLogin = false
-            var lastCheckedEmail = ''
+            var $loginLabel = $wrapper.find('.woocommerce-billing-fields__customer-login-label')
             var checkTimer = null
+
+            // This runs again on every updated_checkout, but the customer-info section is
+            // not replaced by the refresh, so keep what was learned about the email on the
+            // wrapper instead of starting over each time.
+            var state = $wrapper.data('wpfnlCustomerFlow')
+            if (!state) {
+                state = { clickedLogin: false, checkedEmail: '', result: null }
+                $wrapper.data('wpfnlCustomerFlow', state)
+            }
 
             if (!$inlineError.length && $email.length) {
                 $inlineError = $('<p class="wpfnl-email-inline-error" style="display:none;color:#c62828;font-size:12px;margin-top:6px;"></p>')
@@ -1923,11 +1931,124 @@
                 $createAccountSection.attr('hidden', true).stop(true, true).hide()
             }
 
+            // Keep the original "Already have an account? Log in" markup so it can be
+            // put back when the visitor switches to an email that has an account.
+            $loginLabel.each(function () {
+                var $label = $(this)
+                if (undefined === $label.data('wpfnlLoginLabelHtml')) {
+                    $label.data('wpfnlLoginLabelHtml', $label.html())
+                }
+            })
+
+            function showReturningCustomerLabel() {
+                $loginLabel.each(function () {
+                    var $label = $(this)
+                    $label.html($label.data('wpfnlLoginLabelHtml')).show()
+                })
+            }
+
+            function showNewCustomerLabel() {
+                $loginLabel.each(function () {
+                    var $label = $(this)
+                    var text = $label.attr('data-new-customer-label') || ''
+                    if (text.length) {
+                        $label.text(text).show()
+                    } else {
+                        $label.hide()
+                    }
+                })
+            }
+
+            function getLoginError($section) {
+                var $error = $section.find('.wpfnl-customer-login-error')
+                if (!$error.length) {
+                    $error = $('<p class="wpfnl-customer-login-error" role="alert" style="display:none;color:#c62828;font-size:12px;margin-top:6px;"></p>')
+                    $section.find('.wpfnl-customer-login-actions').after($error)
+                }
+                return $error
+            }
+
+            function clearLoginError() {
+                $passwordSection.find('.wpfnl-customer-login-error').stop(true, true).hide().text('')
+            }
+
+            function submitCustomerLogin($button) {
+                var $section = $button.closest('.wpfnl-customer-login-section')
+                var $info = $button.closest('.wpfnl-customer-info')
+                var $error = getLoginError($section)
+                var username = ($info.find('input[name="billing_email"]').first().val() || '').trim()
+                var password = $section.find('input[type="password"]').first().val() || ''
+
+                if (!username.length || !password.trim().length) {
+                    $error.text('Please enter your email address and password.').stop(true, true).slideDown(140)
+                    return
+                }
+
+                if ($button.prop('disabled')) {
+                    return
+                }
+
+                $error.stop(true, true).slideUp(120)
+                $button.prop('disabled', true).addClass('wpfnl-loading')
+
+                $.ajax({
+                    type: 'POST',
+                    url: window.wpfnl_obj.ajaxurl,
+                    dataType: 'json',
+                    data: {
+                        action: 'wpfnl_customer_login',
+                        username: username,
+                        password: password,
+                        security: window.wpfnl_obj.ajax_nonce,
+                    },
+                    success: function (response) {
+                        if (response && response.success) {
+                            // Reload so the checkout renders for the logged-in customer
+                            // with their saved details and fresh nonces.
+                            window.location.reload()
+                            return
+                        }
+                        var message = response && response.data && response.data.message ? response.data.message : 'Login failed. Please try again.'
+                        $error.text(message).stop(true, true).slideDown(140)
+                        $button.prop('disabled', false).removeClass('wpfnl-loading')
+                    },
+                    error: function () {
+                        $error.text('Login failed. Please try again.').stop(true, true).slideDown(140)
+                        $button.prop('disabled', false).removeClass('wpfnl-loading')
+                    },
+                })
+            }
+
+            $(document)
+                .off('click.wpfnlModernCustomerFlow', '#wpfnl-customer-login-section__login-button')
+                .on('click.wpfnlModernCustomerFlow', '#wpfnl-customer-login-section__login-button', function (e) {
+                    e.preventDefault()
+                    submitCustomerLogin($(this))
+                })
+
+            // Enter in the password row would otherwise submit the whole checkout form.
+            $(document)
+                .off('keydown.wpfnlModernCustomerFlow', '.wpfnl-customer-login-section input[type="password"]')
+                .on('keydown.wpfnlModernCustomerFlow', '.wpfnl-customer-login-section input[type="password"]', function (e) {
+                    if ('Enter' !== e.key && 13 !== e.which) {
+                        return
+                    }
+                    e.preventDefault()
+                    submitCustomerLogin($(this).closest('.wpfnl-customer-login-section').find('#wpfnl-customer-login-section__login-button'))
+                })
+
+            // A login error belongs to the email and password it was shown for.
+            $(document)
+                .off('input.wpfnlModernCustomerFlowError', '.wpfnl-customer-login-section input[type="password"]')
+                .on('input.wpfnlModernCustomerFlowError', '.wpfnl-customer-login-section input[type="password"]', function () {
+                    clearLoginError()
+                })
+
             $(document)
                 .off('click.wpfnlModernCustomerFlow', '.wpfnl-customer-login-url')
                 .on('click.wpfnlModernCustomerFlow', '.wpfnl-customer-login-url', function (e) {
                     e.preventDefault()
-                    hasClickedLogin = true
+                    state.clickedLogin = true
                     if ($createAccountSection.length) {
                         $createAccountSection.stop(true, true).slideUp(180).attr('hidden', true)
                     }
@@ -1954,8 +2075,8 @@
                 $inlineError.stop(true, true).slideUp(120)
             }
 
-            function updateSectionsForEmailCheck(result) {
-                if (hasClickedLogin) {
+            function updateSectionsForEmailCheck(result, instant) {
+                if (state.clickedLogin) {
                     return
                 }
 
@@ -1966,34 +2087,44 @@
                 var payload = result.data
                 var emailExists = !!payload.success
                 var loginAllowed = !!payload.is_login_allowed
+                var slideIn = instant ? 0 : 220
+                var slideOut = instant ? 0 : 180
 
                 if (emailExists && loginAllowed) {
+                    showReturningCustomerLabel()
                     if ($createAccountSection.length) {
-                        $createAccountSection.stop(true, true).slideUp(180).attr('hidden', true)
+                        $createAccountSection.stop(true, true).slideUp(slideOut).attr('hidden', true)
                     }
                     if ($passwordSection.length) {
-                        $passwordSection.stop(true, true).slideDown(220)
+                        $passwordSection.stop(true, true).slideDown(slideIn)
                     }
                     return
                 }
 
+                if (!emailExists) {
+                    showNewCustomerLabel()
+                }
+
                 if ($passwordSection.length) {
-                    $passwordSection.stop(true, true).slideUp(180)
+                    $passwordSection.stop(true, true).slideUp(slideOut)
                 }
 
                 if ($createAccountSection.length) {
-                    $createAccountSection.removeAttr('hidden').stop(true, true).slideDown(220)
+                    $createAccountSection.removeAttr('hidden').stop(true, true).slideDown(slideIn)
                 }
             }
 
             function checkEmailExistence() {
-                if (!$email.length || hasClickedLogin) {
+                if (!$email.length || state.clickedLogin) {
                     return
                 }
 
                 var email = ($email.val() || '').trim()
                 if (!email.length) {
                     hideInlineEmailError()
+                    showReturningCustomerLabel()
+                    state.checkedEmail = ''
+                    state.result = null
                     return
                 }
 
@@ -2004,11 +2135,12 @@
 
                 hideInlineEmailError()
 
-                if (email === lastCheckedEmail) {
+                if (email === state.checkedEmail) {
                     return
                 }
 
-                lastCheckedEmail = email
+                state.checkedEmail = email
+                state.result = null
 
                 $.ajax({
                     type: 'POST',
@@ -2020,20 +2152,58 @@
                         security: window.wpfnl_obj.ajax_nonce,
                     },
                     success: function (response) {
+                        // A refused check (for example an expired nonce on a cached page)
+                        // says nothing about the email. Treating it as "no account" would
+                        // hide the login prompt from a returning customer.
+                        if (!response || !response.success) {
+                            if (email === state.checkedEmail) {
+                                state.checkedEmail = ''
+                            }
+                            return
+                        }
+                        // An answer for an email the visitor has since changed is stale.
+                        if (($email.val() || '').trim() !== email || email !== state.checkedEmail) {
+                            return
+                        }
+                        state.result = response
                         updateSectionsForEmailCheck(response)
                     },
                     error: function () {
-                        // Keep UI quiet on network/server error to avoid noisy checkout UX.
+                        // Keep UI quiet on network/server error to avoid noisy checkout UX,
+                        // but let the next edit try again.
+                        if (email === state.checkedEmail) {
+                            state.checkedEmail = ''
+                        }
                     },
                 })
             }
 
             $(document)
                 .off('input.wpfnlModernCustomerFlow keyup.wpfnlModernCustomerFlow paste.wpfnlModernCustomerFlow blur.wpfnlModernCustomerFlow change.wpfnlModernCustomerFlow', '.wpfnl-modern-checkout-wrapper input[name="billing_email"], .wpfnl-modern-one-column-wrapper input[name="billing_email"]')
-                .on('input.wpfnlModernCustomerFlow keyup.wpfnlModernCustomerFlow paste.wpfnlModernCustomerFlow blur.wpfnlModernCustomerFlow change.wpfnlModernCustomerFlow', '.wpfnl-modern-checkout-wrapper input[name="billing_email"], .wpfnl-modern-one-column-wrapper input[name="billing_email"]', function () {
+                .on('input.wpfnlModernCustomerFlow keyup.wpfnlModernCustomerFlow paste.wpfnlModernCustomerFlow blur.wpfnlModernCustomerFlow change.wpfnlModernCustomerFlow', '.wpfnl-modern-checkout-wrapper input[name="billing_email"], .wpfnl-modern-one-column-wrapper input[name="billing_email"]', function (e) {
+                    if ('input' === e.type || 'paste' === e.type) {
+                        clearLoginError()
+                    }
                     clearTimeout(checkTimer)
                     checkTimer = setTimeout(checkEmailExistence, 250)
                 })
+
+            // Put the rows back the way they were before this refresh hid them.
+            var currentEmail = ($email.val() || '').trim()
+            if (state.clickedLogin) {
+                if ($createAccountSection.length) {
+                    $createAccountSection.attr('hidden', true).hide()
+                }
+                if ($passwordSection.length) {
+                    $passwordSection.show()
+                }
+            } else if (state.result && currentEmail === state.checkedEmail) {
+                updateSectionsForEmailCheck(state.result, true)
+            } else if (currentEmail.length && isValidEmail(currentEmail)) {
+                // The email can already be filled when the page loads (URL, opt-in
+                // cookie, saved session); check it without waiting for the visitor.
+                checkEmailExistence()
+            }
         }
 
         initModernCheckoutCustomerFlow()

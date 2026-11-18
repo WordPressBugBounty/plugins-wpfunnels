@@ -11,11 +11,9 @@
  *     route pattern, e.g. `POST /funnels/:funnel_id/duplicate` becomes
  *     `funnel_duplicated`, and a failure becomes `funnel_duplicated_failed`.
  *
- * Delivery to PostHog, one event per entry with its original timestamp and the
- * same distinct id the Linno Telemetry SDK uses:
- *   - opted-in sites: sent daily, so retained and churned users can be compared.
- *   - every site: whatever is unsent is sent when the plugin is deactivated,
- *     followed by a `deactivation_context` summary.
+ * The trail stays on the site. Individual entries are never sent to PostHog;
+ * only one `deactivation_context` summary built from it is sent when the plugin
+ * is deactivated, with the same distinct id the Linno Telemetry SDK uses.
  *
  * Payload is anonymous: route patterns (never ids), feature names, HTTP status
  * and error codes. No request bodies, messages, emails, orders or customer data.
@@ -63,7 +61,7 @@ class ActivityTrail {
 	const COLLAPSE_WINDOW = 600;
 
 	/**
-	 * WP-Cron hook for the daily flush on opted-in sites.
+	 * WP-Cron hook of the retired daily flush (up to 3.13.7); only unscheduled now.
 	 */
 	const FLUSH_HOOK = 'wpfnl_activity_trail_flush';
 
@@ -381,8 +379,7 @@ class ActivityTrail {
 	}
 
 	/**
-	 * Wire recorders, the screen-view endpoint, the daily flush and the
-	 * deactivation sender.
+	 * Wire recorders, the screen-view endpoint and the deactivation sender.
 	 *
 	 * @return void
 	 */
@@ -440,8 +437,8 @@ class ActivityTrail {
 
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
 
-		add_action( self::FLUSH_HOOK, array( $this, 'flush' ) );
-		add_action( 'init', array( $this, 'maybe_schedule_flush' ) );
+		// Entries are no longer sent daily; drop the cron event older versions scheduled.
+		add_action( 'admin_init', array( $this, 'unschedule_legacy_flush' ) );
 
 		add_action( 'wpfunnels_plugin_deactivated', array( $this, 'send_on_deactivation' ) );
 	}
@@ -1196,20 +1193,14 @@ class ActivityTrail {
 	}
 
 	/**
-	 * Keep the daily flush scheduled only while the site is opted in.
+	 * Remove the daily flush cron event scheduled by versions up to 3.13.7.
 	 *
 	 * @return void
 	 */
-	public function maybe_schedule_flush() {
+	public function unschedule_legacy_flush() {
 		try {
-			$next = wp_next_scheduled( self::FLUSH_HOOK );
-
-			if ( $this->is_opted_in() ) {
-				if ( ! $next ) {
-					wp_schedule_event( time() + HOUR_IN_SECONDS, 'daily', self::FLUSH_HOOK );
-				}
-			} elseif ( $next ) {
-				wp_unschedule_event( $next, self::FLUSH_HOOK );
+			if ( wp_next_scheduled( self::FLUSH_HOOK ) ) {
+				wp_clear_scheduled_hook( self::FLUSH_HOOK );
 			}
 		} catch ( \Throwable $e ) {
 			return;
@@ -1217,38 +1208,7 @@ class ActivityTrail {
 	}
 
 	/**
-	 * Daily cron (opted-in sites only): send unsent entries and mark them sent.
-	 *
-	 * @return void
-	 */
-	public function flush() {
-		if ( ! $this->is_opted_in() ) {
-			return;
-		}
-
-		$unsent = $this->unsent( $this->get_trail() );
-		if ( empty( $unsent ) ) {
-			return;
-		}
-
-		$last_sent_at = max( array_column( $unsent, 't' ) );
-
-		if ( ! $this->send( $unsent ) ) {
-			return;
-		}
-
-		// Re-read so entries recorded while sending are kept unsent.
-		$trail = $this->get_trail();
-		foreach ( $trail as $index => $entry ) {
-			if ( empty( $entry['s'] ) && (int) $entry['t'] <= $last_sent_at ) {
-				$trail[ $index ]['s'] = true;
-			}
-		}
-		$this->save_trail( $trail );
-	}
-
-	/**
-	 * On deactivation (every site): send unsent entries plus a summary event.
+	 * On deactivation (every site): send the `deactivation_context` summary only.
 	 *
 	 * @return void
 	 */
@@ -1260,30 +1220,13 @@ class ActivityTrail {
 			// explains the SDK's `reason: none` deactivations on sites with no activity.
 			$trail = $this->get_trail();
 
-			if ( $this->send( $this->unsent( $trail ), $this->build_context( $trail ) ) ) {
+			if ( $this->send( array(), $this->build_context( $trail ) ) ) {
 				delete_option( self::OPTION );
 			}
 		} catch ( \Throwable $e ) {
 			// Never block deactivation on telemetry.
 			return;
 		}
-	}
-
-	/**
-	 * Entries not yet sent.
-	 *
-	 * @param array $trail Trail entries.
-	 * @return array
-	 */
-	private function unsent( array $trail ) {
-		return array_values(
-			array_filter(
-				$trail,
-				function ( $entry ) {
-					return empty( $entry['s'] );
-				}
-			)
-		);
 	}
 
 	/**

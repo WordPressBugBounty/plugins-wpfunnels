@@ -171,7 +171,7 @@ if ( ! $checkout->is_registration_enabled() && $checkout->is_registration_requir
 								<h3 id="customer_information_heading">
 									<?php echo esc_html( apply_filters( 'wpfunnels_woo_customer_info_text', __( 'Customer information', 'wpfnl' ) ) ); ?>
 									<?php if ( ! is_user_logged_in() && $is_allow_login ) { ?>
-										<div class="woocommerce-billing-fields__customer-login-label"><?php echo wp_kses_post( sprintf( __( 'Already have an account? %1$sLog in%2$s', 'wpfnl' ), '<a href="#!" class="wpfnl-customer-login-url">', '</a>' ) ); ?></div>
+										<div class="woocommerce-billing-fields__customer-login-label" data-new-customer-label="<?php echo esc_attr( \WPFunnels\Modules\Frontend\Checkout\Module::instance()->get_new_customer_login_label( $checkout ) ); ?>"><?php echo wp_kses_post( sprintf( __( 'Already have an account? %1$sLog in%2$s', 'wpfnl' ), '<a href="#!" class="wpfnl-customer-login-url">', '</a>' ) ); ?></div>
 									<?php } ?>
 								</h3>
 								<div class="woocommerce-billing-fields__customer-info-wrapper">

@@ -147,69 +147,15 @@ class Telemetry {
                     'hook'     => 'wpfunnels_setup_wizard_complete',
                     'callback' => [ $this, 'setup_payload' ],
                 ],
-                'feature_used' => [
-                    'template_library'  => [
-                        'hook'     => 'wpfunnels_template_imported',
-                        'callback' => [ $this, 'template_imported_payload' ],
-                    ],
-                    'order_bumps'       => [
-                        'hook'     => 'wpfunnels_order_bump_added',
-                        'callback' => [ $this, 'feature_usage_payload' ],
-                    ],
-                    'upsells_downsells' => [
-                        'hook'     => 'wpfunnels_upsell_configured',
-                        'callback' => [ $this, 'feature_usage_payload' ],
-                    ],
-                    'vertical_canvas_mode' => [
-                        'hook'     => 'wpfunnels_vertical_mode_used',
-                        'callback' => [ $this, 'feature_usage_payload' ],
-                    ],
-                    // Retention signals — low-frequency admin or AI-driven actions, sent on every use.
-                    // template_funnel_imported — a funnel was built from the template library.
-                    'template_funnel_imported' => [
-                        'hook'     => 'wpfunnels_after_funnel_imported',
-                        'callback' => function ( $funnel_id = 0, $type = '', $builder = '' ) {
-                            return [
-                                'template_type' => sanitize_key( (string) $type ),
-                                'builder'       => sanitize_key( (string) $builder ),
-                            ];
-                        },
-                    ],
-                    // ai_chat_started — the AI assistant was opened for real work.
-                    'ai_chat_started' => [
-                        'hook'     => 'wpfunnels_ai_chat_started',
-                        'callback' => function ( $conversation_id = 0, $user_id = 0, $context_type = '' ) {
-                            return [ 'context_type' => sanitize_key( (string) $context_type ) ];
-                        },
-                    ],
-                    // ai_funnel_published — a funnel built by the AI assistant went live.
-                    'ai_funnel_published' => [
-                        'hook'     => 'wpfunnels_ai_funnel_published',
-                        'callback' => function () {
-                            return [];
-                        },
-                    ],
-                    // mail_mint_automation_saved — email automation attached to a funnel.
-                    'mail_mint_automation_saved' => [
-                        'hook'     => 'wpfunnels/save_mint_automation',
-                        'callback' => function () {
-                            return [];
-                        },
-                    ],
-                    // step_duplicated — a step was duplicated on the canvas.
-                    'step_duplicated' => [
-                        'hook'     => 'wpfunnels/after_step_duplicate',
-                        'callback' => function () {
-                            return [];
-                        },
-                    ],
-                ],
             ] );
         } catch ( \Exception $e ) {
             // Failure-safe: trigger registration errors must not surface to callers.
         }
 
-        // Funnel lifecycle → PostHog.
+        // Admin feature usage → retention/feature_used, at most once a week per feature.
+        $this->register_admin_feature_events();
+
+        // Funnel lifecycle → PostHog (once per site).
         add_action( 'wpfunnels_after_funnel_created', [ $this, 'handle_funnel_created' ], 10, 2 );
         add_action( 'transition_post_status',          [ $this, 'handle_funnel_published' ], 10, 3 );
 
@@ -224,8 +170,7 @@ class Telemetry {
         add_action( 'wpfunnels_after_funnel_created',   [ $this, 'maybe_trigger_first_funnel_nps' ], 20, 2 );
         add_action( 'wpfunnels_template_imported',      [ $this, 'maybe_trigger_first_funnel_nps' ], 20, 1 );
 
-        // Per-funnel Aha milestone — wired directly because SDK KUI thresholding
-        // is site-scoped and cannot enforce the funnel-level single-fire guarantee.
+        // Aha milestone (first funnel order) — once per site, see claim_once_per_site().
         add_action( 'wpfunnels/funnel_order_placed', [ $this, 'handle_aha_milestone' ], 10, 3 );
 
         // Replace generic SDK deactivation reasons with WPFunnels-specific ones.
@@ -351,6 +296,69 @@ class Telemetry {
     }
 
     /**
+     * Admin actions that count as feature usage.
+     *
+     * Sent through the same weekly gate as the visitor signals: one
+     * `retention/feature_used` per feature per site per week, however often
+     * the feature is saved.
+     */
+    private function register_admin_feature_events(): void {
+        $features = [
+            // hook => [ feature, payload callback|null, accepted args ]
+            'wpfunnels_template_imported'      => [ 'template_library', [ $this, 'template_imported_payload' ], 2 ],
+            'wpfunnels_order_bump_added'       => [ 'order_bumps', [ $this, 'feature_usage_payload' ], 2 ],
+            'wpfunnels_upsell_configured'      => [ 'upsells_downsells', [ $this, 'feature_usage_payload' ], 2 ],
+            'wpfunnels_vertical_mode_used'     => [ 'vertical_canvas_mode', null, 0 ],
+            'wpfunnels_ai_funnel_published'    => [ 'ai_funnel_published', null, 0 ],
+            'wpfunnels/save_mint_automation'   => [ 'mail_mint_automation_saved', null, 0 ],
+            'wpfunnels/after_step_duplicate'   => [ 'step_duplicated', null, 0 ],
+        ];
+
+        foreach ( $features as $hook => $feature ) {
+            list( $name, $payload, $accepted_args ) = $feature;
+            add_action(
+                $hook,
+                function ( ...$args ) use ( $name, $payload ) {
+                    $this->send_weekly_feature_used(
+                        $name,
+                        $payload ? function () use ( $payload, $args ) {
+                            return call_user_func_array( $payload, $args );
+                        } : []
+                    );
+                },
+                10,
+                $accepted_args
+            );
+        }
+
+        // template_funnel_imported — a funnel was built from the template library.
+        add_action(
+            'wpfunnels_after_funnel_imported',
+            function ( $funnel_id = 0, $type = '', $builder = '' ) {
+                $this->send_weekly_feature_used(
+                    'template_funnel_imported',
+                    [
+                        'template_type' => sanitize_key( (string) $type ),
+                        'builder'       => sanitize_key( (string) $builder ),
+                    ]
+                );
+            },
+            10,
+            3
+        );
+
+        // ai_chat_started — the AI assistant was opened for real work.
+        add_action(
+            'wpfunnels_ai_chat_started',
+            function ( $conversation_id = 0, $user_id = 0, $context_type = '' ) {
+                $this->send_weekly_feature_used( 'ai_chat_started', [ 'context_type' => sanitize_key( (string) $context_type ) ] );
+            },
+            10,
+            3
+        );
+    }
+
+    /**
      * Send a `feature_used` event at most once a week per site.
      *
      * These hooks sit on hot visitor paths, so the two cheap checks come first:
@@ -423,6 +431,53 @@ class Telemetry {
         wp_cache_delete( $option_key, 'options' );
 
         return true;
+    }
+
+    /**
+     * Claim the one-time send of an event for this site.
+     *
+     * Only claimed while the site is opted in, so an event dropped for lack of
+     * consent can still be sent once the site opts in. The claim is an
+     * `INSERT IGNORE` on the unique option name, so only one of several
+     * concurrent requests wins it.
+     *
+     * @param string $event Event key, e.g. `funnel_created`.
+     * @return bool True when this call won the claim.
+     */
+    public function claim_once_per_site( string $event ): bool {
+        if ( ! $this->client || 'yes' !== $this->client->get_optin_state() ) {
+            return false;
+        }
+
+        return self::claim_once( 'wpfunnels_telemetry_once_' . $event );
+    }
+
+    /**
+     * Atomically claim a one-time gate option.
+     *
+     * @param string $option_key Gate option name.
+     * @return bool True when this call created the option.
+     */
+    public static function claim_once( string $option_key ): bool {
+        global $wpdb;
+
+        if ( false !== get_option( $option_key, false ) ) {
+            return false;
+        }
+
+        $claimed = $wpdb->query(
+            $wpdb->prepare(
+                "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')",
+                $option_key,
+                (string) time()
+            )
+        ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- atomic claim; add_option() is check-then-set.
+
+        // Keep the options cache in sync with the row just written directly.
+        wp_cache_delete( $option_key, 'options' );
+        wp_cache_delete( 'notoptions', 'options' );
+
+        return ! empty( $claimed );
     }
 
     /**
@@ -597,7 +652,7 @@ class Telemetry {
      * @param string     $funnel_type Funnel type identifier.
      */
     public function handle_funnel_created( $funnel_id, $funnel_type ): void {
-        if ( ! $this->client ) {
+        if ( ! $this->claim_once_per_site( 'funnel_created' ) ) {
             return;
         }
         try {
@@ -628,7 +683,7 @@ class Telemetry {
         if ( 'wpfunnels' !== $post->post_type ) {
             return;
         }
-        if ( ! $this->client ) {
+        if ( ! $this->claim_once_per_site( 'funnel_published' ) ) {
             return;
         }
 
@@ -1149,7 +1204,7 @@ class Telemetry {
     // -------------------------------------------------------------------------
 
     /**
-     * Fire the Aha milestone event exactly once per funnel on the first order.
+     * Fire the Aha milestone event once per site, on the first funnel order.
      *
      * @param int|string $order_id    Order ID.
      * @param int|string $funnel_id   Funnel ID.
@@ -1160,17 +1215,15 @@ class Telemetry {
         if ( ! $funnel_id ) {
             return;
         }
-        if ( $this->has_aha_completed( $funnel_id ) ) {
-            return;
-        }
         try {
-            if ( $this->client ) {
-                $this->client->track_kui( 'first_live_sale', $this->aha_payload( $order_id, $funnel_id ) );
+            if ( ! $this->claim_once_per_site( 'aha_reached' ) ) {
+                return;
             }
-        } catch ( \Exception $e ) {
+            $this->client->track_kui( 'first_live_sale', $this->aha_payload( $order_id, $funnel_id ) );
+            $this->mark_aha_completed( $funnel_id, $order_id );
+        } catch ( \Throwable $e ) {
             // Failure-safe: telemetry errors must never block order processing.
         }
-        $this->mark_aha_completed( $funnel_id, $order_id );
     }
 
     /**
