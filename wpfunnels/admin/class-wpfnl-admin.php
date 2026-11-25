@@ -197,6 +197,11 @@ class Wpfnl_Admin
 	 */
 	public function wpfnl_register_dashboard_widgets()
 	{
+		// Only expose the WPFunnels Overview widget to users allowed to manage the store/funnels.
+		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'wpf_manage_funnels' ) ) {
+			return;
+		}
+
 		wp_add_dashboard_widget('wpfnl-dashboard-overview', esc_html__('WPFunnels Overview', 'wpfnl'), [$this, 'wpfnl_dashboard_overview_widget']);
 		global $wp_meta_boxes;
 
@@ -218,6 +223,11 @@ class Wpfnl_Admin
 	 */
 	public function wpfnl_dashboard_overview_widget()
 	{
+		// Defense in depth: never render store metrics for unauthorized users, even if the callback is reached directly.
+		if ( ! current_user_can( 'manage_options' ) && ! current_user_can( 'wpf_manage_funnels' ) ) {
+			return;
+		}
+
 		$upgrade_to_pro = __('Upgrade to Pro', 'wpfnl');
 		$install_activate = __('Install & Activate', 'wpfnl');
 		$is_mail_mint_active = WPFnl_functions::is_mail_mint_free_active();
@@ -275,7 +285,7 @@ class Wpfnl_Admin
 						<div class="icon"><?php echo $icon_html; ?></div>
 						<div class="text-wrapper">
 							<p class="title"><?php echo esc_html($report['title']); ?></p>
-							<p class="amount"><?php echo $report['amount']; ?></p>
+							<p class="amount"><?php echo wp_kses_post( $report['amount'] ); ?></p>
 						</div>
 
 						<?php if ($report['show_pro'] && !Wpfnl_functions::is_pro_license_activated()): ?>

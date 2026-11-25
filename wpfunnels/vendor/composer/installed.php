@@ -3,7 +3,7 @@
         'name' => 'wpfunnels/wpfunnels',
         'pretty_version' => 'dev-master',
         'version' => 'dev-master',
-        'reference' => '8deb48a26751bbf9afd9137419fba36345ed70d8',
+        'reference' => '5a9f03623261ed46dc6d87dfe0c4654a3acc3c30',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -241,7 +241,7 @@
         'wpfunnels/wpfunnels' => array(
             'pretty_version' => 'dev-master',
             'version' => 'dev-master',
-            'reference' => '8deb48a26751bbf9afd9137419fba36345ed70d8',
+            'reference' => '5a9f03623261ed46dc6d87dfe0c4654a3acc3c30',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

@@ -1528,8 +1528,13 @@ class Module extends Wpfnl_Frontend_Module
 			);
 		}
 
-		$email_exists     = (bool) email_exists( $email );
 		$is_login_allowed = 'yes' === get_option( 'woocommerce_enable_checkout_login_reminder' );
+
+		// This endpoint is unauthenticated, so it must not become an account
+		// enumeration oracle. Only reveal whether an email has an account when
+		// the checkout login prompt is actually enabled (the one flow that needs
+		// the answer); otherwise report "not found" without touching the user table.
+		$email_exists = $is_login_allowed ? (bool) email_exists( $email ) : false;
 
 		wp_send_json_success(
 			array(
@@ -1769,6 +1774,14 @@ class Module extends Wpfnl_Frontend_Module
 	 */
 	public function wpfnl_get_course_details()
 	{
+		// This LearnDash helper ships with the LMS add-on, not with the free
+		// plugin. The handler is hooked unconditionally, so without that guard an
+		// unauthenticated request fatals (500) and floods the error log. Bail
+		// cleanly when the add-on is not present.
+		if ( ! class_exists( '\WPFunnels\lms\helper\Wpfnl_lms_learndash_functions' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Course details are not available.', 'wpfnl' ) ), 400 );
+		}
+
 		$course_id 		= filter_input(INPUT_POST, 'course_id', FILTER_VALIDATE_INT);
 		$course_meta = Wpfnl_lms_learndash_functions::get_course_details_by_id($course_id);
 		// ld_update_course_access( 1, $course_id, false );

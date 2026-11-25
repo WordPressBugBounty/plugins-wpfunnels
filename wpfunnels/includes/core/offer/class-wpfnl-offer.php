@@ -286,8 +286,19 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
             $step_id = isset($_POST['wpfnl_step_id']) ? $_POST['wpfnl_step_id'] : 0;
             $funnel_id = isset($_POST['wpfnl_funnel_id']) ? $_POST['wpfnl_funnel_id'] : 0;
             $type = isset($_POST['wpfnl_offer_type']) ? $_POST['wpfnl_offer_type'] : '';
-            $parent_order_id = isset($_POST['wpfnl_parent_order_id']) ? $_POST['wpfnl_parent_order_id'] : 0;
-            $parent_order_key = isset($_POST['wpfnl_parent_order_key']) ? $_POST['wpfnl_parent_order_key'] : '';
+            $parent_order_id = isset($_POST['wpfnl_parent_order_id']) ? intval( $_POST['wpfnl_parent_order_id'] ) : 0;
+            $parent_order_key = isset($_POST['wpfnl_parent_order_key']) ? sanitize_text_field( wp_unslash( $_POST['wpfnl_parent_order_key'] ) ) : '';
+
+            $parent_order = wc_get_order( $parent_order_id );
+
+            // The parent order id and key come from the checkout POST, so a request
+            // can name any order. Without proving ownership the caller could pull the
+            // parent's details onto this order and write child-order meta onto an
+            // order they do not own. A genuine offer checkout always carries the
+            // parent's own key, so this gate never blocks it.
+            if ( ! Wpfnl_functions::is_valid_order_owner( $parent_order, $parent_order_key ) ) {
+                return;
+            }
 
             $order->update_meta_data('_wpfunnels_offer', 'yes');
             $order->update_meta_data('_wpfunnels_order', 'yes');
@@ -296,7 +307,6 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
             $order->update_meta_data('_wpfunnels_funnel_id', intval($funnel_id));
             $order->update_meta_data('_wpfunnels_offer_step_id', intval($step_id));
             $order->update_meta_data('_wpfunnels_offer_parent_id', intval($parent_order_id));
-            $parent_order = wc_get_order($parent_order_id);
             $order->update_meta_data('_wpfunnels_offer_parent_key', $parent_order_key);
 
             $offer_orders_meta = $parent_order->get_meta('_wpfunnels_offer_child_orders');
@@ -360,7 +370,16 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
      */
     public function before_offer_checkout_process($order_id, $posted_data) {
         if ( isset( $_POST['wpfnl_offer_page']) && isset( WC()->session )  ) {
-            $parent_order_id = $_POST['wpfnl_parent_order_id'];
+            $parent_order_id  = isset( $_POST['wpfnl_parent_order_id'] ) ? intval( $_POST['wpfnl_parent_order_id'] ) : 0;
+            $parent_order_key = isset( $_POST['wpfnl_parent_order_key'] ) ? sanitize_text_field( wp_unslash( $_POST['wpfnl_parent_order_key'] ) ) : '';
+
+            // The parent order is named by the request. Copy its address onto the
+            // new order only once the caller has proven they own that parent order,
+            // otherwise a request could pull any customer's address by its id.
+            if ( ! Wpfnl_functions::is_valid_order_owner( wc_get_order( $parent_order_id ), $parent_order_key ) ) {
+                return;
+            }
+
             if ($order_id) {
                 $this->set_address_on_new_order($order_id, $parent_order_id);
             }

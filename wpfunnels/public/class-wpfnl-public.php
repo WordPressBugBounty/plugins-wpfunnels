@@ -1033,8 +1033,8 @@ class Wpfnl_Public
 	public function maybe_abandoned_funnel()
 	{
 		check_ajax_referer('abandoned_ajax_nonce', 'security');
-		$step_id 					= $_POST['step_id'];
-		$funnel_id 					= $_POST['funnel_id'];
+		$step_id 					= isset($_POST['step_id']) ? absint($_POST['step_id']) : 0;
+		$funnel_id 					= isset($_POST['funnel_id']) ? absint($_POST['funnel_id']) : 0;
 		$cookie_name        		= 'wpfunnels_automation_data';
 		$cookie             		= isset($_COOKIE[$cookie_name]) ? json_decode(wp_unslash($_COOKIE[$cookie_name]), true) : array();
 		$cookie['funnel_status']   	= 'abandoned';

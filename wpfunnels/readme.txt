@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.1
 Requires PHP: 7.4
-Stable tag: 3.13.8
+Stable tag: 3.13.9
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -576,6 +576,10 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.9 (2026-11-25) =
+* Security:  Improved access control and data privacy across dashboard and checkout functionality.
+* Fix: Resolved a fatal error affecting course details requests when the LMS add-on was inactive, particularly for logged-out visitors.
+
 = 3.13.8 (2026-11-18) =
 * Improvement: The "Already have an account? Log in" prompt on the modern checkout is hidden once a new customer enters an email that has no account.
 * Improvement: Reduced the number of usage tracking events sent from opted-in sites.
