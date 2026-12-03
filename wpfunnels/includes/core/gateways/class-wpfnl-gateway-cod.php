@@ -30,7 +30,8 @@ class Wpfnl_Gateway_Cod extends Wpfnl_Gateway {
 
     public function __construct() {
         $this->refund_support = false;
-        add_filter( 'woocommerce_cod_process_payment_order_status', array( $this, 'maybe_setup_offer_for_cod' ), 9999, 2 );
+        // Runs after WPFunnels Pro's callback (9999 / 10), so a hold left by an older Pro is corrected.
+        add_filter( 'woocommerce_cod_process_payment_order_status', array( $this, 'maybe_setup_offer_for_cod' ), 99999, 2 );
     }
 
 

@@ -41,6 +41,7 @@ class Wpfnl_Store_Checkout_Override {
 		// Priority 1: run after CartFlows (priority 0) so our post-swap wins,
 		// but before FunnelKit's page-detection (priority 5).
 		add_action( 'wp', array( $this, 'override_wc_checkout' ), 1 );
+		add_action( 'admin_notices', array( $this, 'maybe_show_unrenderable_notice' ) );
 	}
 
 	// =========================================================================
@@ -98,6 +99,104 @@ class Wpfnl_Store_Checkout_Override {
 		delete_option( '_wpfunnels_store_checkout_step_id' );
 	}
 
+	/**
+	 * Whether a Store Checkout step can render its checkout on this site.
+	 *
+	 * @param int|\WP_Post $step Step id or post.
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function can_render_step( $step ) {
+		$step = $step ? get_post( $step ) : null;
+		if ( ! $step ) {
+			return false;
+		}
+
+		$reason = self::get_unrenderable_reason( $step );
+
+		/**
+		 * Filters whether a Store Checkout step may replace the WooCommerce checkout.
+		 *
+		 * @param bool     $can_render True when the step can render.
+		 * @param \WP_Post $step       The checkout step.
+		 * @param string   $reason     Why it can't render: a builder slug, 'empty', or '' when it can.
+		 *
+		 * @since 3.13.10
+		 */
+		return (bool) apply_filters( 'wpfunnels/store_checkout/can_render_step', '' === $reason, $step, $reason );
+	}
+
+	/**
+	 * Why a Store Checkout step can't render, if it can't.
+	 *
+	 * A step built with a page builder needs that builder to be active: without it the
+	 * step's checkout widget/module never runs. A step with no builder needs content.
+	 *
+	 * @param int|\WP_Post $step Step id or post.
+	 * @return string '' when the step can render, the inactive builder's slug
+	 *                (elementor|divi|bricks|oxygen), 'empty' for no content, 'missing' for no post.
+	 * @since 3.13.10
+	 */
+	public static function get_unrenderable_reason( $step ) {
+		$step = $step ? get_post( $step ) : null;
+		if ( ! $step ) {
+			return 'missing';
+		}
+
+		$builder = self::get_step_builder( $step->ID );
+		if ( $builder ) {
+			return self::is_builder_active( $builder ) ? '' : $builder;
+		}
+
+		return '' === trim( (string) $step->post_content ) ? 'empty' : '';
+	}
+
+	/**
+	 * The page builder a step was built with, from the builder's own meta.
+	 *
+	 * @param int $step_id Step id.
+	 * @return string elementor|divi|bricks|oxygen, or '' for the block editor / none.
+	 * @since 3.13.10
+	 */
+	private static function get_step_builder( $step_id ) {
+		if ( 'builder' === get_post_meta( $step_id, '_elementor_edit_mode', true ) ) {
+			return 'elementor';
+		}
+		if ( 'on' === get_post_meta( $step_id, '_et_pb_use_builder', true ) ) {
+			return 'divi';
+		}
+		if ( 'bricks' === get_post_meta( $step_id, '_bricks_editor_mode', true ) ) {
+			return 'bricks';
+		}
+		if ( ! empty( get_post_meta( $step_id, 'ct_builder_shortcodes', true ) ) ) {
+			return 'oxygen';
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a page builder is running on this request.
+	 *
+	 * Checks several signals per builder so a working site is never mistaken for a broken one.
+	 *
+	 * @param string $builder Builder slug from get_step_builder().
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	private static function is_builder_active( $builder ) {
+		switch ( $builder ) {
+			case 'elementor':
+				return did_action( 'elementor/loaded' ) > 0 || defined( 'ELEMENTOR_VERSION' );
+			case 'divi':
+				return defined( 'ET_BUILDER_VERSION' ) || defined( 'ET_BUILDER_PLUGIN_VERSION' ) || defined( 'ET_CORE_VERSION' ) || function_exists( 'et_setup_theme' );
+			case 'bricks':
+				return defined( 'BRICKS_VERSION' );
+			case 'oxygen':
+				return defined( 'CT_VERSION' );
+		}
+		return true;
+	}
+
 	// =========================================================================
 	// Hook callbacks
 	// =========================================================================
@@ -124,6 +223,12 @@ class Wpfnl_Store_Checkout_Override {
 			return;
 		}
 
+		// A step that can't render (builder deactivated, no content) would replace the
+		// whole store checkout with an empty page. Keep WooCommerce's checkout instead.
+		if ( ! self::can_render_step( $checkout_post ) ) {
+			return;
+		}
+
 		if ( isset( $GLOBALS['posts'][0] ) ) {
 			$GLOBALS['posts'][0] = $checkout_post; // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited
 		}
@@ -138,6 +243,64 @@ class Wpfnl_Store_Checkout_Override {
 
 		// Prevent CartFlows from redirecting to its global checkout via template_redirect.
 		\add_filter( 'cartflows_allow_display_global_checkout', '__return_true' );
+	}
+
+	/**
+	 * Tell admins when a published Store Checkout step can't render, so the store
+	 * is quietly using WooCommerce's checkout instead.
+	 *
+	 * Shown on the Plugins, Dashboard and WPFunnels screens.
+	 *
+	 * @since 3.13.10
+	 */
+	public function maybe_show_unrenderable_notice() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			return;
+		}
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! $screen || ( ! in_array( $screen->id, array( 'plugins', 'dashboard' ), true ) && false === strpos( (string) $screen->id, 'wp_funnels' ) && 'wp_funnels' !== $screen->parent_base ) ) {
+			return;
+		}
+
+		if ( ! class_exists( 'WPFunnels\\WooCommerce\\Wpfnl_Store_Checkout_Conditions' ) ) {
+			require_once __DIR__ . '/class-wpfnl-store-checkout-conditions.php';
+		}
+
+		$labels = array(
+			'elementor' => 'Elementor',
+			'divi'      => 'Divi',
+			'bricks'    => 'Bricks',
+			'oxygen'    => 'Oxygen',
+		);
+
+		foreach ( Wpfnl_Store_Checkout_Conditions::get_all_store_checkout_funnels() as $funnel ) {
+			if ( 'publish' !== $funnel->post_status ) {
+				continue;
+			}
+			$step_id = Wpfnl_Store_Checkout_Conditions::get_checkout_step_id_for_funnel( $funnel->ID );
+			if ( ! $step_id || self::can_render_step( $step_id ) ) {
+				continue;
+			}
+
+			$reason = self::get_unrenderable_reason( $step_id );
+			if ( isset( $labels[ $reason ] ) ) {
+				/* translators: 1: checkout step title, 2: page builder name */
+				$why = sprintf( __( 'Its checkout step "%1$s" was built with %2$s, which is not active.', 'wpfnl' ), get_the_title( $step_id ), $labels[ $reason ] );
+			} else {
+				/* translators: %s: checkout step title */
+				$why = sprintf( __( 'Its checkout step "%s" has no content.', 'wpfnl' ), get_the_title( $step_id ) );
+			}
+
+			printf(
+				'<div class="notice notice-warning wpfnl-notice"><p><strong>%1$s</strong> %2$s %3$s <a href="%4$s">%5$s</a></p></div>',
+				/* translators: %s: funnel title */
+				esc_html( sprintf( __( 'WPFunnels Store Checkout "%s" is not in use.', 'wpfnl' ), get_the_title( $funnel ) ) ),
+				esc_html( $why ),
+				esc_html__( 'Shoppers see the default WooCommerce checkout until this is fixed.', 'wpfnl' ),
+				esc_url( admin_url( 'post.php?post=' . $step_id . '&action=edit' ) ),
+				esc_html__( 'Edit the step', 'wpfnl' )
+			);
+		}
 	}
 
 	// =========================================================================

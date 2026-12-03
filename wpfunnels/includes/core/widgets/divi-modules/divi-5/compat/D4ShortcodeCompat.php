@@ -95,7 +95,7 @@ final class D4ShortcodeCompat {
 	 * @return string
 	 */
 	public static function render_order_details( $atts ): string {
-		return do_shortcode( '[wpfunnels_order_details]' );
+		return \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[wpfunnels_order_details]' ) );
 	}
 
 	/**

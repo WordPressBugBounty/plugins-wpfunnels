@@ -616,8 +616,14 @@ class Wpfnl_Pro_Mollie_Helper {
             return;
         }
 
-        if ( $order_id != $payment->metadata->order_id ) {
+        if ( ! isset( $payment->metadata->order_id ) || $order_id != $payment->metadata->order_id ) {
             $this->set_http_response_code( 400 );
+            return;
+        }
+
+        // Open, canceled, failed or expired payments are not offer payments yet:
+        // acknowledge the webhook but record nothing.
+        if ( ! isset( $payment->status ) || 'paid' !== $payment->status ) {
             return;
         }
 
@@ -640,21 +646,110 @@ class Wpfnl_Pro_Mollie_Helper {
     public function process_payment( $order, $offer_product ) {
         $result = array(
             'is_success' => false,
-            'message'    => ''
+            'message'    => '',
         );
 
-        // Get the transaction ID from the order meta.
-        $tr_id = $order->get_meta( '_mollie_payment_id' );
-
-        // Update the offer transaction response for the specific step.
-        $order->update_meta_data( '_wpfunnels_offer_txn_resp_' . $offer_product['step_id'], $tr_id );
-		$order->save();
-        if ( '' !== $tr_id ) {
-            // Payment processing was successful.
-            $result['is_success'] = true;
+        if ( false === is_a( $order, 'WC_Order' ) || empty( $offer_product['step_id'] ) ) {
+            return $result;
         }
 
+        $step_id  = absint( $offer_product['step_id'] );
+        $meta_key = $this->get_offer_payment_meta_key( $step_id );
+        $expected = $order->get_meta( $meta_key );
+
+        // The offer payment this server created for this step, with the amount it asked for.
+        // The checkout's own `_mollie_payment_id` says nothing about the offer.
+        if ( ! is_array( $expected ) || empty( $expected['id'] ) || ! isset( $expected['value'], $expected['currency'] ) ) {
+            $result['message'] = __( 'No offer payment was found.', 'wpfnl' );
+            return $result;
+        }
+
+        $request = array(
+            'method'  => 'GET',
+            'headers' => array(
+                'Content-Type'  => 'application/json',
+                'Authorization' => 'Bearer ' . $this->get_mollie_api_key(),
+            ),
+        );
+
+        // The buyer is sent back from Mollie as soon as they finish, and a bank
+        // method can still report open/pending for a moment. Look again briefly
+        // before failing, so a paid offer is not dropped.
+        $attempts = 3;
+        $delay    = (int) apply_filters( 'wpfunnels/mollie_offer_payment_retry_delay', 1 );
+        do {
+            $payment = $this->get_mollie_api_response_body( $this->get_payment_api . rawurlencode( $expected['id'] ), $request );
+            $attempts--;
+            $is_pending = is_object( $payment ) && isset( $payment->status ) && in_array( $payment->status, array( 'open', 'pending' ), true );
+            if ( $is_pending && $attempts > 0 && $delay > 0 ) {
+                sleep( $delay );
+            }
+        } while ( $is_pending && $attempts > 0 );
+
+        $is_paid = is_object( $payment )
+            && isset( $payment->id, $payment->status, $payment->amount->value, $payment->amount->currency, $payment->metadata->order_id )
+            && $payment->id === $expected['id']
+            && 'paid' === $payment->status
+            && (int) $payment->metadata->order_id === (int) $order->get_id()
+            && (string) $payment->amount->value === (string) $expected['value']
+            && strtoupper( (string) $payment->amount->currency ) === strtoupper( (string) $expected['currency'] );
+
+        if ( ! $is_paid ) {
+            $result['message'] = __( 'The offer payment has not been completed.', 'wpfnl' );
+            return $result;
+        }
+
+        // One payment adds the offer once.
+        $order->delete_meta_data( $meta_key );
+        $order->update_meta_data( '_wpfunnels_offer_txn_resp_' . $step_id, $expected['id'] );
+        $order->save();
+
+        $result['is_success'] = true;
+
         return $result;
+    }
+
+
+    /**
+     * Remember the offer payment created for a step, with the amount requested.
+     *
+     * process_payment() later accepts the offer only if Mollie reports this
+     * payment as paid for this order with this amount and currency.
+     *
+     * @param \WC_Order $order          Parent order.
+     * @param int       $step_id        Offer step ID.
+     * @param object    $payment_object Payment returned by the Mollie create-payment API.
+     * @param array     $amount         The `amount` sent to Mollie: `value` and `currency`.
+     *
+     * @return void
+     * @since 3.13.10
+     */
+    public function remember_offer_payment( $order, $step_id, $payment_object, $amount ) {
+        if ( false === is_a( $order, 'WC_Order' ) || ! is_object( $payment_object ) || empty( $payment_object->id ) ) {
+            return;
+        }
+
+        $order->update_meta_data(
+            $this->get_offer_payment_meta_key( $step_id ),
+            array(
+                'id'       => sanitize_text_field( $payment_object->id ),
+                'value'    => isset( $amount['value'] ) ? (string) $amount['value'] : '',
+                'currency' => isset( $amount['currency'] ) ? (string) $amount['currency'] : '',
+            )
+        );
+        $order->save();
+    }
+
+
+    /**
+     * Order meta key holding the pending Mollie offer payment for a step.
+     *
+     * @param int $step_id Offer step ID.
+     *
+     * @return string
+     */
+    private function get_offer_payment_meta_key( $step_id ) {
+        return '_wpfnl_mollie_offer_payment_' . absint( $step_id );
     }
 
 
@@ -763,14 +858,17 @@ class Wpfnl_Pro_Mollie_Helper {
         // Make the API request to create the payment object.
         $payment_object = $this->get_mollie_api_response_body( $this->create_payment_api, $arguments );
 
-        if ( !$payment_object ) {
+        if ( !$payment_object || empty( $payment_object->id ) ) {
             // Payment failed due to missing customer ID.
 			return array(
 				'result'  => 'fail',
 				'message' => __( 'Payment failed', 'wpfnl-pro' ),
 			);
         }
-        
+
+        // Accepting the offer later checks this exact payment and amount with Mollie.
+        $this->remember_offer_payment( $order, $step_id, $payment_object, $data['amount'] );
+
         // The payment object was successfully created. Return the response to the front-end.
 		return array(
 			'result'   => 'success',

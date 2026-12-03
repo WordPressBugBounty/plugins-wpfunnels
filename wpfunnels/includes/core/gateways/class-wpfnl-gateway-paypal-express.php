@@ -472,10 +472,15 @@ class Wpfnl_Gateway_Paypal_Express extends Wpfnl_Gateway {
         $variation_id = isset( $_POST['variation_id'] ) ? intval( $_POST['variation_id'] ) : '';
         $input_qty    = isset( $_POST['input_qty'] ) ? intval( $_POST['input_qty'] ) : '';
 
-        $is_valid_order = true;
+        // The order id and key come from the AJAX POST, so a request can name any
+        // order. Only create a PayPal token for an order the caller has proven they
+        // own, otherwise anyone could spin up tokens against other customers' orders
+        // by guessing sequential ids. An unknown order also stops here.
+        $order          = wc_get_order( $order_id );
+        $is_valid_order = Wpfnl_functions::is_valid_order_owner( $order, $order_key );
+        $response       = array();
 
         if ( $is_valid_order ) {
-            $order = wc_get_order( $order_id );
             $response = $this->init_express_checkout(
                 array(
                     'currency'     => $order ? $order->get_currency() : get_woocommerce_currency(),

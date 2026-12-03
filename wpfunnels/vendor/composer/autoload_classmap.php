@@ -434,6 +434,7 @@ return array(
     'WPFunnels\\Compatibility\\Plugin\\ElementorPro' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-elementor-pro.php',
     'WPFunnels\\Compatibility\\Plugin\\FoxCurrencySwitcher' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-fax-currency.php',
     'WPFunnels\\Compatibility\\Plugin\\GoogleSiteKit' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-google-site-kit.php',
+    'WPFunnels\\Compatibility\\Plugin\\JsOptimization' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-js-optimization.php',
     'WPFunnels\\Compatibility\\Plugin\\MailMint' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-mail-mint.php',
     'WPFunnels\\Compatibility\\Plugin\\PluginCompatibility' => $baseDir . '/includes/core/compatibility/plugin/abstract-wpfnl-plugin-compatiblity.php',
     'WPFunnels\\Compatibility\\Plugin\\ProductAddon' => $baseDir . '/includes/core/compatibility/plugin/class-wpfnl-product-addon.php',

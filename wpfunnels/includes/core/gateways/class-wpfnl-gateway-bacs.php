@@ -35,7 +35,8 @@ class Wpfnl_Gateway_Bacs {
     function __construct()
     {
         $this->token = true;
-        add_filter('woocommerce_bacs_process_payment_order_status', array($this, 'maybe_setup_offer_for_bacs'), 10, 2);
+        // Runs after WPFunnels Pro's callback (9999 / 10), so a hold left by an older Pro is corrected.
+        add_filter('woocommerce_bacs_process_payment_order_status', array($this, 'maybe_setup_offer_for_bacs'), 99999, 2);
     }
 
 

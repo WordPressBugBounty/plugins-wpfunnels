@@ -34,6 +34,11 @@ if ( is_user_logged_in() || 'no' === get_option( 'woocommerce_enable_checkout_lo
 $get_checkout_fields = get_post_meta( get_the_ID(), 'wpfnl_checkout_additional_fields', true );
 $is_order_comments_enable = isset( $get_checkout_fields['order_comments']['enable'] ) ? $get_checkout_fields['order_comments']['enable'] : true;
 
+// Read the layout once: review-order.php, rendered further down, unsets it while printing the
+// shipping rows, which used to drop the step buttons for every product that ships.
+$wpfnl_step_layout   = isset( $_SESSION['checkout_layout'] ) ? $_SESSION['checkout_layout'] : '';
+$wpfnl_has_step_nav  = class_exists( '\WPFunnels\Wpfnl_functions' ) && \WPFunnels\Wpfnl_functions::is_wpfnl_pro_activated() && in_array( $wpfnl_step_layout, array( 'wpfnl-express-checkout', 'wpfnl-multistep', 'wpfnl-2-step' ), true );
+
 ?>
 <?php if( class_exists( '\WPFunnels\Wpfnl_functions' ) && \WPFunnels\Wpfnl_functions::is_wpfnl_pro_activated() && isset( $_SESSION[ 'checkout_layout' ] ) && ( 'wpfnl-express-checkout' === $_SESSION[ 'checkout_layout' ] || 'wpfnl-multistep' === $_SESSION[ 'checkout_layout' ] || 'wpfnl-2-step' === $_SESSION[ 'checkout_layout' ] )){?>
 <ul class="wpfnl-multistep-wizard">
@@ -234,7 +239,7 @@ if( isset( $_SESSION['checkout_layout'] ) && ( 'wpfnl-express-checkout' !== isse
 		<?php do_action( 'woocommerce_checkout_after_order_review' ); ?>
 
 	</form>
-	<?php if(class_exists( '\WPFunnels\Wpfnl_functions' ) && \WPFunnels\Wpfnl_functions::is_wpfnl_pro_activated() && isset( $_SESSION[ 'checkout_layout' ] ) && ( 'wpfnl-express-checkout' === $_SESSION[ 'checkout_layout' ] || 'wpfnl-multistep' === $_SESSION[ 'checkout_layout' ] || 'wpfnl-2-step' === $_SESSION[ 'checkout_layout' ] ) ){ ?>
+	<?php if ( $wpfnl_has_step_nav ) { ?>
 	<div class="wpfnl-multistep-navigation">
 		<button type="button" class="previous btn-default" data-target="" disabled><?php echo __( 'Previous', 'wpfnl' ); ?></button>
 		<?php if( !is_user_logged_in() && 'yes' === get_option( 'woocommerce_enable_checkout_login_reminder' ) ){ ?>

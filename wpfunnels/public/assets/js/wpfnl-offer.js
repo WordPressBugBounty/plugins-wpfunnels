@@ -42,7 +42,23 @@
             data: data,
             success: function (response) {
                 $(".wpfunnels-offer-loader p.description").text(response.message);
-                if (response.status === "success") {
+                if (response.status === "requires_action" && response.intent_secret && "undefined" !== typeof Stripe) {
+                    // The card needs 3DS: show the bank's prompt, then accept again.
+                    // The server picks up the authenticated payment instead of charging twice.
+                    Stripe(response.stripe_pk)
+                        .confirmCardPayment(response.intent_secret)
+                        .then(function (result) {
+                            var status = result.paymentIntent ? result.paymentIntent.status : "";
+                            if (!result.error && ("succeeded" === status || "requires_capture" === status)) {
+                                wpfunnels_process_offer(data);
+                                return;
+                            }
+                            $(".wpfunnels-offer-loader p.description").text(result.error && result.error.message ? result.error.message : "Payment was not confirmed.");
+                            setTimeout(function () {
+                                $(".wpfunnels-offer-loader").hide();
+                            }, 2500);
+                        });
+                } else if (response.status === "success") {
                     $("#wpfnl-alert-accept").addClass("wpfnl-success");
                     if (response.redirect_url != undefined) {
                         setTimeout(function () {
@@ -589,8 +605,9 @@
             }
 
             let fragments = xhr.responseJSON.hasOwnProperty("fragments") ? xhr.responseJSON.fragments : null;
-            if (fragments && fragments.hasOwnProperty("product_added_to_cart")) {
-                fbq("track", "AddToCart", fragments.product_added_to_cart.product_added_to_cart);
+            // The Pixel base code (window.fbq) only loads when Facebook Pixel tracking is on.
+            if (fragments && fragments.hasOwnProperty("product_added_to_cart") && typeof window.fbq === "function") {
+                window.fbq("track", "AddToCart", fragments.product_added_to_cart.product_added_to_cart);
             }
         });
     };
@@ -619,6 +636,7 @@
                 url: ajaxurl,
                 data: {
                     action: "wpfnl_variable_ajax",
+                    security: ( window.wpfnl_obj || {} ).ajax_nonce,
                     checker: checker,
                     quantity: quantity,
                     step_id: step_id,
@@ -671,6 +689,7 @@
                 url: ajaxurl,
                 data: {
                     action: "wpfnl_variable_ajax",
+                    security: ( window.wpfnl_obj || {} ).ajax_nonce,
                     checker: checker,
                     quantity: quantity,
                     step_id: step_id,
@@ -750,6 +769,7 @@
                 url: ajaxurl,
                 data: {
                     action: "wpfnl_variable_ajax",
+                    security: ( window.wpfnl_obj || {} ).ajax_nonce,
                     checker: checker,
                     quantity: quantity,
                     step_id: step_id,
@@ -799,6 +819,7 @@
                     url: ajaxurl,
                     data: {
                         action: "wpfnl_update_variable_ajax",
+                        security: ( window.wpfnl_obj || {} ).ajax_nonce,
                         quantity: quantity,
                         step_id: step_id,
                         product_id: product_id,
@@ -853,6 +874,7 @@
                 url: ajaxurl,
                 data: {
                     action: "wpfnl_update_quantity_ajax",
+                    security: ( window.wpfnl_obj || {} ).ajax_nonce,
                     quantity: quantity,
                     step_id: step_id,
                     product_id: product_id,

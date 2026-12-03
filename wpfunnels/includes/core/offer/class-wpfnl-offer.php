@@ -148,11 +148,41 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
      * @since 2.0.5
      */
     public function remove_checkout_validation($data, $errors) {
-        if ( isset( $_POST['wpfnl_offer_page'] ) ) {
-            $errors->errors = [];
-            $errors->error_messages = [];
-            $errors->error_data = [];
+        if ( ! isset( $_POST['wpfnl_offer_page'] ) || ! $this->is_genuine_offer_checkout() ) {
+            return;
         }
+
+        $errors->errors = [];
+        $errors->error_messages = [];
+        $errors->error_data = [];
+    }
+
+
+    /**
+     * Whether the checkout request comes from a real offer payment form.
+     *
+     * The offer payment form only shows the country and payment methods, so its
+     * checkout must skip the billing-field validation. But this hook runs on every
+     * checkout and the offer fields are plain POST values, so the request has to
+     * name a real upsell/downsell step and own the parent order it posts.
+     *
+     * @return bool
+     * @since  3.13.10
+     */
+    private function is_genuine_offer_checkout() {
+        $step_id          = isset( $_POST['wpfnl_step_id'] ) ? absint( $_POST['wpfnl_step_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce verified the checkout nonce before this hook.
+        $parent_order_id  = isset( $_POST['wpfnl_parent_order_id'] ) ? absint( $_POST['wpfnl_parent_order_id'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        $parent_order_key = isset( $_POST['wpfnl_parent_order_key'] ) ? sanitize_text_field( wp_unslash( $_POST['wpfnl_parent_order_key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+
+        if ( ! $step_id || ! $parent_order_id ) {
+            return false;
+        }
+
+        if ( ! in_array( Wpfnl_functions::get_step_type( $step_id ), [ 'upsell', 'downsell' ], true ) ) {
+            return false;
+        }
+
+        return Wpfnl_functions::is_valid_order_owner( wc_get_order( $parent_order_id ), $parent_order_key );
     }
 
 
@@ -285,7 +315,9 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
             $order = wc_get_order($order_id);
             $step_id = isset($_POST['wpfnl_step_id']) ? $_POST['wpfnl_step_id'] : 0;
             $funnel_id = isset($_POST['wpfnl_funnel_id']) ? $_POST['wpfnl_funnel_id'] : 0;
-            $type = isset($_POST['wpfnl_offer_type']) ? $_POST['wpfnl_offer_type'] : '';
+            $type = isset($_POST['wpfnl_offer_type']) ? sanitize_key( wp_unslash( $_POST['wpfnl_offer_type'] ) ) : '';
+            // Stored on the parent order as well, so keep it to the two known offer types.
+            $type = in_array( $type, [ 'upsell', 'downsell' ], true ) ? $type : '';
             $parent_order_id = isset($_POST['wpfnl_parent_order_id']) ? intval( $_POST['wpfnl_parent_order_id'] ) : 0;
             $parent_order_key = isset($_POST['wpfnl_parent_order_key']) ? sanitize_text_field( wp_unslash( $_POST['wpfnl_parent_order_key'] ) ) : '';
 
@@ -1356,6 +1388,9 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
                                 $new_product_price = 0;
                                 $product = wc_get_product( $chained_product_id );
                                 $chained_product = wc_get_product( $chained_product_id );
+                                if ( ! $chained_product ) {
+                                    continue; // Deleted chained product: nothing to charge for it.
+                                }
                                 if( 'yes' === $chianed_product['priced_individually'] ){
                                     $chained_product_price = $chained_product->get_price();
                                     if ( ! empty( $chained_product_price ) ) {
@@ -1375,6 +1410,16 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
                     $no_payment_gateway = true;
                 }
             }
+        }
+
+        // The card needs 3DS: the offer script asks the buyer, then accepts again.
+        if ( ! empty( $is_charge_success['requires_action'] ) ) {
+            return array(
+                'status'        => 'requires_action',
+                'message'       => $is_charge_success['message'],
+                'intent_secret' => $is_charge_success['intent_secret'],
+                'stripe_pk'     => $is_charge_success['stripe_pk'],
+            );
         }
 
         if( isset($is_charge_success['is_success'] ) && $is_charge_success['is_success'] ) {

@@ -140,6 +140,10 @@ class Wpfnl_Shortcode_Checkout {
             $html .=  do_shortcode('[woocommerce_checkout]');
             $html .= '</div>';
 
+            // query_posts() above swaps the main query for the render; give it back so
+            // conditional tags after the checkout (footer scripts, tracking) are right.
+            wp_reset_query();
+
             return $html;
 		}
 		return false;

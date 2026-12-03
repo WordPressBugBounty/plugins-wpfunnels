@@ -90,6 +90,10 @@ class Wpfnl_Plugin_Compatibility {
             [
                 'name'          => 'Mail Mint',
                 'class_name'    => 'MailMint'
+            ],
+            [
+                'name'          => 'JavaScript optimisation (WP Rocket, LiteSpeed, Autoptimize, SiteGround, Perfmatters)',
+                'class_name'    => 'JsOptimization'
             ]
         ];
         return $plugins;

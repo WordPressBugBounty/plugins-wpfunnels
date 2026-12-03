@@ -18,6 +18,7 @@ class Wpfnl_CPT
         add_action('init', [ $this, 'register_funnel_steps' ]);
         add_action('init', [ $this, 'register_steps_meta' ]);
         add_filter('post_type_link', [ $this, 'step_post_type_permalinks' ], 10, 3);
+        add_filter( 'wp_unique_post_slug', [ $this, 'keep_step_off_woocommerce_page_slugs' ], 10, 6 );
         add_action('init', [ $this, 'rewrite_step_rule' ]);
         add_action( 'enqueue_block_editor_assets', [ $this, 'enqueue_assets' ] );
 
@@ -33,6 +34,43 @@ class Wpfnl_CPT
      *
      * @since 1.0.0
      */
+    /**
+     * Keep a funnel step's slug off the WooCommerce page slugs (checkout, cart, my account, shop).
+     *
+     * Duplicated, cloned and imported checkout steps skipped the "funnel-" prefix and could be
+     * named "checkout"; with WPFunnels permalinks that have no base, /checkout/ then opened the
+     * step instead of the WooCommerce checkout. A step's existing slug is never changed, so
+     * live step URLs stay as they are.
+     *
+     * @param string $slug          Unique slug WordPress chose.
+     * @param int    $post_id       Post ID (0 for a new post).
+     * @param string $post_status   Post status.
+     * @param string $post_type     Post type.
+     * @param int    $post_parent   Parent ID.
+     * @param string $original_slug Requested slug.
+     *
+     * @return string
+     * @since 3.13.10
+     */
+    public function keep_step_off_woocommerce_page_slugs( $slug, $post_id, $post_status, $post_type, $post_parent = 0, $original_slug = '' ) {
+        if ( WPFNL_STEPS_POST_TYPE !== $post_type || ! function_exists( 'wc_get_page_id' ) ) {
+            return $slug;
+        }
+        if ( $post_id && get_post_field( 'post_name', $post_id ) === $slug ) {
+            return $slug;
+        }
+
+        foreach ( array( 'checkout', 'cart', 'myaccount', 'shop' ) as $page ) {
+            $page_id = wc_get_page_id( $page );
+            if ( $page_id > 0 && get_post_field( 'post_name', $page_id ) === $slug ) {
+                return wp_unique_post_slug( 'funnel-' . $slug, $post_id, $post_status, $post_type, $post_parent );
+            }
+        }
+
+        return $slug;
+    }
+
+
     public function register_funnel_cpt()
     {
         $labels = [

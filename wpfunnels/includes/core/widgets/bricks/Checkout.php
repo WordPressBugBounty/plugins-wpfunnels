@@ -2513,7 +2513,7 @@ class Checkout extends Element
 		<div <?php echo $this->render_attributes( '_root' ); ?> >
             <div class="wpfnl-checkout <?php echo $checkout_layout .' '. $floating_label ?>">
 
-                <?php echo do_shortcode('[woocommerce_checkout]'); ?>
+                <?php echo \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode('[woocommerce_checkout]') ); ?>
 
                 <!-- when checkout layout Express Checkout selected then show -->
                 <?php if( Wpfnl_functions::is_wpfnl_pro_activated() && 'wpfnl-express-checkout' === $settings['checkout_layout'] ){
@@ -2522,6 +2522,8 @@ class Checkout extends Element
             </div>
 		</div>
 	    <?php
+        // query_posts() above swaps the main query for the render; give it back.
+        wp_reset_query();
     }
 
 

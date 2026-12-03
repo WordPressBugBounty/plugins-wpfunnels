@@ -262,6 +262,8 @@ class Wpfnl_Woocommerce_Payments {
             'order_id'  => $order_id,
             'intent_id' => $intent_id,
             'charge_id' => $charge_id,
+            'amount'    => method_exists( $response, 'get_amount' ) ? $response->get_amount() : null,
+            'currency'  => method_exists( $response, 'get_currency' ) ? $response->get_currency() : null,
           );
 
           $this->save_order_meta( $order, $payment_information, $payload, $gateway );
@@ -307,6 +309,10 @@ class Wpfnl_Woocommerce_Payments {
     $step_id        = $payload['step_id'];
   
     $order->update_meta_data( '_wpfnl_woop_offer_stripe_intent_id_' . $step_id, $payload['intent_id'] );
+    // What the intent was created for, checked again when the offer is accepted.
+    if ( isset( $payload['amount'], $payload['currency'] ) ) {
+      $order->update_meta_data( '_wpfnl_woop_offer_intent_amount_' . $step_id, array( 'amount' => (int) $payload['amount'], 'currency' => (string) $payload['currency'] ) );
+    }
     $order->update_meta_data( '_wpfnl_woop_offer_charge_id_' . $step_id . '_' . $order_id, $payload['charge_id'] );
     $order->update_meta_data( '_wpfnl_woop_offer_payment_method_id', $payment_method );
     
@@ -571,12 +577,17 @@ class Wpfnl_Woocommerce_Payments {
     }
     
     if ( isset( $_POST['woop_intent_id'] ) ) {
-      
+
       $stored_intent_id = $order->get_meta( '_wpfnl_woop_offer_stripe_intent_id_' . $product['step_id'] );
       $payment_method   = $this->get_payment_method_id_from_order( $order );
       $intent_id        = sanitize_text_field( wp_unslash( $_POST['woop_intent_id'] ) );
-      $confirm_intent = ( $intent_id === $stored_intent_id ) ? true : false;
-      
+
+      // Without an intent created for this step there is nothing to have paid:
+      // an empty id must not match an empty stored value.
+      $confirm_intent = is_string( $stored_intent_id ) && '' !== $stored_intent_id && '' !== $intent_id
+        && hash_equals( $stored_intent_id, $intent_id )
+        && $this->is_offer_intent_paid( $order, $product['step_id'], $intent_id );
+
       if ( $confirm_intent ) {
 
         $result['is_success'] = true;
@@ -590,6 +601,53 @@ class Wpfnl_Woocommerce_Payments {
       } 
     }
     return $result;
+  }
+
+  /**
+   * Whether WooPayments reports the offer intent as paid.
+   *
+   * The intent id is saved as soon as the intent is created, before the buyer
+   * completes 3DS, so its presence proves nothing. WooPayments must report it
+   * succeeded (or authorised, for stores that capture manually) for the amount
+   * and currency it was created with.
+   *
+   * @param \WC_Order $order     Parent order.
+   * @param int       $step_id   Offer step ID.
+   * @param string    $intent_id Intent ID stored for the step.
+   *
+   * @return bool
+   * @since 3.13.10
+   */
+  private function is_offer_intent_paid( $order, $step_id, $intent_id ) {
+    if ( empty( $this->gateway_obj['api_client'] ) || ! method_exists( $this->gateway_obj['api_client'], 'get_intent' ) ) {
+      return false;
+    }
+
+    try {
+      $intent = $this->gateway_obj['api_client']->get_intent( $intent_id );
+    } catch ( \Throwable $e ) {
+      return false;
+    }
+
+    if ( ! is_object( $intent ) || ! method_exists( $intent, 'get_status' ) ) {
+      return false;
+    }
+
+    if ( ! in_array( $intent->get_status(), array( 'succeeded', 'requires_capture' ), true ) ) {
+      return false;
+    }
+
+    // Intents created before this check was added have no stored amount; their
+    // id and status above are still verified.
+    $expected = $order->get_meta( '_wpfnl_woop_offer_intent_amount_' . $step_id );
+    if ( is_array( $expected ) && isset( $expected['amount'], $expected['currency'] ) ) {
+      if ( (int) $intent->get_amount() !== (int) $expected['amount']
+        || strtolower( (string) $intent->get_currency() ) !== strtolower( (string) $expected['currency'] ) ) {
+        return false;
+      }
+    }
+
+    return true;
   }
 
   /**

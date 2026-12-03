@@ -574,6 +574,7 @@ class ComposerStaticInit7cb0f1d0031a983d940736bc13bd8fe1
         'WPFunnels\\Compatibility\\Plugin\\ElementorPro' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-elementor-pro.php',
         'WPFunnels\\Compatibility\\Plugin\\FoxCurrencySwitcher' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-fax-currency.php',
         'WPFunnels\\Compatibility\\Plugin\\GoogleSiteKit' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-google-site-kit.php',
+        'WPFunnels\\Compatibility\\Plugin\\JsOptimization' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-js-optimization.php',
         'WPFunnels\\Compatibility\\Plugin\\MailMint' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-mail-mint.php',
         'WPFunnels\\Compatibility\\Plugin\\PluginCompatibility' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/abstract-wpfnl-plugin-compatiblity.php',
         'WPFunnels\\Compatibility\\Plugin\\ProductAddon' => __DIR__ . '/../..' . '/includes/core/compatibility/plugin/class-wpfnl-product-addon.php',

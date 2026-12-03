@@ -1132,7 +1132,7 @@ class WPFNL_Checkout extends ET_Builder_Module {
 		$floating_label = isset($props['checkout_floating_label']) ? $props['checkout_floating_label'] : '';
 
 		$html   =  '<div class="wpfnl-checkout '.$checkout_layout.' '. $floating_label .'" >';
-		$html  .= do_shortcode('[woocommerce_checkout]');
+		$html  .= \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode('[woocommerce_checkout]') );
 		$html  .='</div>';
 		return $html;
 	}

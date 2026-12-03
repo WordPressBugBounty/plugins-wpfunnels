@@ -32,14 +32,19 @@ trait RenderCallbackTrait {
 		// user matches the order owner ($show_customer_details check in
 		// order-details.php:42). For demo orders in the builder the admin user
 		// won't match, so force the template to load regardless.
+		// Only for users allowed to preview store orders: anyone else must not
+		// be shown another customer's addresses.
 		$force_customer_details = static function ( $order ) {
+			if ( ! \WPFunnels\Wpfnl_functions::can_preview_store_orders() ) {
+				return;
+			}
 			if ( $order instanceof \WC_Order && $order->get_user_id() !== get_current_user_id() ) {
 				wc_get_template( 'order/order-details-customer.php', [ 'order' => $order ] );
 			}
 		};
 		add_action( 'woocommerce_after_order_details', $force_customer_details, 5 );
 
-		$shortcode_html = do_shortcode( '[wpfunnels_order_details]' );
+		$shortcode_html = \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[wpfunnels_order_details]' ) );
 
 		remove_filter( 'wpfunnels/show_dummy_order_details', '__return_true' );
 		remove_action( 'woocommerce_after_order_details', $force_customer_details, 5 );

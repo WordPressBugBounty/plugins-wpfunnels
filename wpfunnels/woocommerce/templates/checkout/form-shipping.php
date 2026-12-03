@@ -50,6 +50,16 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 
 			<?php do_action( 'woocommerce_after_checkout_shipping_form', $checkout ); ?>
 
+			<?php
+			/*
+			 * This layout always shows the shipping address, so the order ships there.
+			 * WooCommerce's own "Ship to a different address?" checkbox is not rendered; without
+			 * this field WooCommerce replaced the typed shipping address with the billing one.
+			 * "Use same address for billing" copies the other way (see Module::copy_shipping_to_billing()).
+			 */
+			?>
+			<input type="hidden" name="ship_to_different_address" value="1" />
+
 		</div>
 
 	<?php endif; ?>

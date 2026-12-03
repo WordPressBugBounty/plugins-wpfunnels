@@ -57,7 +57,7 @@ class OrderDetails extends Elements {
 			add_filter( 'wpfunnels/show_dummy_order_details', '__return_true' );
 			?>
 			<div class = "wpfnl-elementor-order-details-form wpfnl-elementor-display-order-overview-<?=$order_overview?>'  wpfnl-elementor-display-order-details-<?=$order_details?> wpfnl-elementor-display-billing-address-<?=$billing_details?> wpfnl-elementor-display-shipping-address-<?=$shipping_details?>">
-				<?=   do_shortcode( '[wpfunnels_order_details]' ) ?>
+				<?=   \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[wpfunnels_order_details]' ) ) ?>
 			</div>
 
 			<?php

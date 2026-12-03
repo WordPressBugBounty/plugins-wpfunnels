@@ -133,7 +133,9 @@ class Wpfnl_Store_Checkout_Conditions {
 			}
 			if ( 'checkout' === get_post_meta( $step_id, '_step_type', true ) ) {
 				$post = get_post( $step_id );
-				if ( $post && in_array( $post->post_status, array( 'publish', 'draft' ), true ) ) {
+				// A draft step is for previewing: only someone who can edit it sees it in place of
+				// the store checkout. Shoppers keep the live checkout until it is published.
+				if ( $post && ( 'publish' === $post->post_status || ( 'draft' === $post->post_status && current_user_can( 'edit_post', $step_id ) ) ) ) {
 					return $step_id;
 				}
 			}

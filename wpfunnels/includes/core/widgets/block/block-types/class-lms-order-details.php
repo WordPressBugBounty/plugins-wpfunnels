@@ -323,6 +323,14 @@ class LmsOrderDetails extends AbstractDynamicBlock {
 	 */
 	public function show_lms_order_details_markup() {
 
+		if ( ! check_ajax_referer( 'wp_rest', 'nonce', false ) ) {
+			wp_send_json_error( __( 'Invalid request.', 'wpfnl' ), 403 );
+		}
+
+		if ( ! current_user_can( 'edit_post', isset( $_POST['post_id'] ) ? absint( $_POST['post_id'] ) : 0 ) ) {
+			wp_send_json_error( __( 'You are not allowed to do this.', 'wpfnl' ), 403 );
+		}
+
 		add_filter('wpfunnels/show_dummy_order_details', function () {
 			return true;
 		});

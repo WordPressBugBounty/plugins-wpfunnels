@@ -59,11 +59,18 @@ class Wpfnl_Gateway_Square {
 	 * @return mixed
 	 */
 	public function get_order_by_hook( $order ) {
+		// Only step in after this request stored the card for a funnel order that has an offer step.
+		// Every other Square payment is left exactly as WooCommerce Square built it.
+		if ( ! $this->maybe_guest_token_call ) {
+			return $order;
+		}
 		$this->set_square_client_environment();
 		if ( ! isset( $order->payment->token ) ) {
 			$order->payment->token = $order->get_meta('_wc_square_credit_card_payment_token');
 		}
-		if ( $this->maybe_guest_token_call && isset( $order->payment->verification_token ) && ! empty( $order->payment->verification_token ) ) {
+		// Safety net only: create_token_for_offer_payment() already removed the posted verification token,
+		// because it was used up when the card was stored and must not be sent again with the charge.
+		if ( ! empty( $order->payment->token ) && isset( $order->payment->verification_token ) && ! empty( $order->payment->verification_token ) ) {
 			$order->payment->verification_token = null;
 			if ( isset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
 				unset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] ); //phpcs:ignore WordPress.Security.NonceVerification.Missing
@@ -86,7 +93,7 @@ class Wpfnl_Gateway_Square {
      */
     public function is_credit_card_process_payment($process_payment, $order_id, $gateway) {
         $order = wc_get_order( $order_id );
-		if ( $order ) {
+		if ( $order && $this->is_offer_funnel_order( $order ) ) {
 			$this->create_token_for_offer_payment( $order );
 		}
 		return $process_payment;
@@ -119,9 +126,13 @@ class Wpfnl_Gateway_Square {
 			if ( $create_token ) {
 				$order = $this->get_wc_gateway()->get_payment_tokens_handler()->create_token( $order );
 			}
-			$this->maybe_guest_token_call = true;
-			if ( isset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] ) ) { 
-				unset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] );
+			// Drop the buyer verification token only when it was used to store the card.
+			// If no card was stored, the charge still needs it for 3DS/SCA.
+			if ( $create_token && ! empty( $order->payment->token ) ) {
+				$this->maybe_guest_token_call = true;
+				if ( isset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
+					unset( $_POST[ 'wc-' . $this->get_wc_gateway()->get_id_dasherized() . '-buyer-verification-token' ] ); //phpcs:ignore WordPress.Security.NonceVerification.Missing
+				}
 			}
 		}
     }
@@ -179,22 +190,42 @@ class Wpfnl_Gateway_Square {
 	 */
 	public function is_square_tokenization_allowed($tokenization_forced)
 	{
-		return true;
-		if(get_the_ID() === 1){
-			$post = Wpfnl_functions::get_sanitized_get_post();
-			$checkout_id = Wpfnl_functions::get_checkout_id_from_post($post);
-		}else{
+		if ( $tokenization_forced ) {
+			return $tokenization_forced;
+		}
+
+		// During wc-ajax requests (order review refresh, place order) the step id is posted; on page load it is the current post.
+		$checkout_id = Wpfnl_functions::get_checkout_id_from_post();
+		if ( ! $checkout_id ) {
 			$checkout_id = get_the_ID();
 		}
-        $funnel_id   = Wpfnl_functions::get_funnel_id_from_step( $checkout_id );
-        if ( $checkout_id && $funnel_id ) {
-            $next_step  = Wpfnl_functions::get_next_step($funnel_id, $checkout_id);
+		if ( ! $checkout_id ) {
+			return $tokenization_forced;
+		}
 
-            if ( $next_step && Wpfnl_functions::is_offer_page($next_step['step_id']) ) {
-                $tokenization_forced = true;
-            }
-        }
-        return $tokenization_forced;
+		// The card has to be saved only when a one-click offer can follow this checkout.
+		$funnel_id = Wpfnl_functions::get_funnel_id_from_step( $checkout_id );
+		if ( $funnel_id && Wpfnl_functions::is_offer_exists_in_funnel( $funnel_id ) ) {
+			$tokenization_forced = true;
+		}
+		return $tokenization_forced;
+	}
+
+
+	/**
+	 * Check if the order belongs to a funnel that has an upsell or downsell step.
+	 *
+	 * Only these orders need a stored card, because the offer is charged with one click.
+	 *
+	 * @param \WC_Order $order The WooCommerce order object.
+	 *
+	 * @return bool
+	 *
+	 * @since 3.13.8
+	 */
+	private function is_offer_funnel_order( $order ) {
+		$funnel_id = Wpfnl_functions::get_funnel_id_from_order( $order );
+		return $funnel_id && Wpfnl_functions::is_offer_exists_in_funnel( $funnel_id );
 	}
 
 

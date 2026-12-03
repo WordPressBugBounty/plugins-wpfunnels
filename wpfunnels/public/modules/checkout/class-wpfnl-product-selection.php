@@ -296,9 +296,15 @@ class Product_Selection {
         // Find which checkout products are currently in cart
         $cart_product_ids = array();
         foreach ( $cart as $cart_item_key => $cart_item ) {
-            $cart_product_id = !empty( $cart_item[ 'variation_id' ] ) ? absint( $cart_item[ 'variation_id' ] ) : absint( $cart_item[ 'product_id' ] );
-            if ( in_array( $cart_product_id, $all_product_ids ) ) {
-                $cart_product_ids[ $cart_product_id ] = $cart_item_key;
+            // Key by the step product: the variation itself, or the variable parent the step
+            // sells (the checkout adds one of its variations). Keying by the variation only
+            // missed a variable product, so it stayed in the cart on the next switch.
+            $variation_id = ! empty( $cart_item['variation_id'] ) ? absint( $cart_item['variation_id'] ) : 0;
+            $parent_id    = absint( $cart_item['product_id'] );
+            if ( $variation_id && in_array( $variation_id, $all_product_ids, true ) ) {
+                $cart_product_ids[ $variation_id ] = $cart_item_key;
+            } elseif ( in_array( $parent_id, $all_product_ids, true ) ) {
+                $cart_product_ids[ $parent_id ] = $cart_item_key;
             }
         }
 
@@ -315,18 +321,13 @@ class Product_Selection {
                 // Add only the selected product
                 $quantity = isset( $product_data[ 'quantity' ] ) ? absint( $product_data[ 'quantity' ] ) : 1;
 
-                // Check if it's a variation or simple product
-			if ( $wc_product->is_type( 'variation' ) ) {
-				$parent_id = $wc_product->get_parent_id();
-				$variation_id = $product_id;
-				$cart_item_key = WC()->cart->add_to_cart( $parent_id, $quantity, $variation_id );
-			} else {
-				$cart_item_key = WC()->cart->add_to_cart( $product_id, $quantity );
-			}
-			
-			if ( ! $cart_item_key ) {
-				wp_send_json_error( array( 'message' => __( 'Failed to add product', 'wpfnl' ) ) );
-			}
+                // Add it the way the funnel checkout does: a buyable variation for a variable
+                // product, and the funnel price data so the step's discount applies.
+                $count_before = WC()->cart->get_cart_contents_count();
+                Module::instance()->add_funnel_product_to_cart( $product_data, Wpfnl_functions::get_funnel_id_from_step( $step_id ), $step_id );
+                if ( WC()->cart->get_cart_contents_count() <= $count_before ) {
+                    wp_send_json_error( array( 'message' => __( 'Failed to add product', 'wpfnl' ) ) );
+                }
 			
 			WC()->cart->calculate_totals();				wp_send_json_success( array(
 					'message' => __( 'Product selected', 'wpfnl' ),
@@ -350,18 +351,13 @@ class Product_Selection {
 			// Add product to cart
 			$quantity = isset( $product_data['quantity'] ) ? absint( $product_data['quantity'] ) : 1;
 			
-			// Check if it's a variation or simple product
-                if ( $wc_product->is_type( 'variation' ) ) {
-                    $parent_id = $wc_product->get_parent_id();
-                    $variation_id = $product_id;
-                    $cart_item_key = WC()->cart->add_to_cart( $parent_id, $quantity, $variation_id );
-                } else {
-                    $cart_item_key = WC()->cart->add_to_cart( $product_id, $quantity );
-                }
-
-                if ( ! $cart_item_key ) {
-                    wp_send_json_error( array( 'message' => __( 'Failed to add product', 'wpfnl' ) ) );
-                }
+			// Add it the way the funnel checkout does: a buyable variation for a variable
+			// product, and the funnel price data so the step's discount applies.
+			$count_before = WC()->cart->get_cart_contents_count();
+			Module::instance()->add_funnel_product_to_cart( $product_data, Wpfnl_functions::get_funnel_id_from_step( $step_id ), $step_id );
+			if ( WC()->cart->get_cart_contents_count() <= $count_before ) {
+			    wp_send_json_error( array( 'message' => __( 'Failed to add product', 'wpfnl' ) ) );
+			}
                 WC()->cart->calculate_totals();
 
                 wp_send_json_success( array(

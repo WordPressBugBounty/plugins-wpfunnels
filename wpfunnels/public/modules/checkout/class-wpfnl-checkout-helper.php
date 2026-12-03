@@ -281,11 +281,15 @@ class CheckoutHelper extends Module
      * @return float The custom subtotal.
      * @since 3.0.5
      */
-    public function get_custom_subtotal($is_regular = false)
+    public function get_custom_subtotal($is_regular = false, $product_ids = null)
 	{
 		$cart_subtotal = 0;
 		if ( is_object( WC()->cart ) && method_exists( WC()->cart, 'get_cart' ) ) {
-			foreach ( \WC()->cart->get_cart() as $cart_item ) {
+			$cart = \WC()->cart->get_cart();
+			foreach ( $cart as $cart_item ) {
+				if ( is_array( $product_ids ) && ! $this->is_cart_item_for_products( $cart_item, $product_ids, $cart ) ) {
+					continue;
+				}
 				if( !isset($cart_item['wpfnl_order_bump']) && isset($cart_item['line_subtotal']) ){
 
 					if( $is_regular && isset($cart_item['bundled_items']) ){
@@ -302,6 +306,68 @@ class CheckoutHelper extends Module
 			}
 		}
 		return $cart_subtotal;
+	}
+
+
+    /**
+     * Subtotal of the cart lines a checkout step's discount applies to.
+     *
+     * The step discount is for the step's own products. Other products in the
+     * same cart are not discounted, except on a store checkout.
+     *
+     * @param int  $checkout_id Checkout step ID.
+     * @param int  $funnel_id   Funnel ID.
+     * @param bool $is_regular  Use regular prices for bundles.
+     *
+     * @return float
+     * @since 3.13.10
+     */
+    public function get_step_products_subtotal( $checkout_id, $funnel_id, $is_regular = false ) {
+		// A store checkout is the store's checkout: its discount covers the whole cart.
+		if ( 'store_checkout' === get_post_meta( $funnel_id, '_wpfnl_funnel_type', true ) ) {
+			return $this->get_custom_subtotal( $is_regular );
+		}
+
+		$product_ids = array();
+		$products    = $this->get_main_products( $checkout_id, $funnel_id );
+		foreach ( is_array( $products ) ? $products : array() as $product ) {
+			$id = isset( $product['id'] ) ? absint( $product['id'] ) : 0;
+			if ( ! $id ) {
+				continue;
+			}
+			$product_ids[] = $id;
+			$object        = wc_get_product( $id );
+			// A variation of a configured product, or the parent of a configured variation.
+			if ( $object && $object->get_parent_id() ) {
+				$product_ids[] = $object->get_parent_id();
+			}
+		}
+
+		return $product_ids ? $this->get_custom_subtotal( $is_regular, array_unique( $product_ids ) ) : 0;
+	}
+
+
+	/**
+	 * Whether a cart line is one of the given products, or bundled/composed into one.
+	 *
+	 * @param array $cart_item   Cart line.
+	 * @param array $product_ids Product, parent or variation IDs.
+	 * @param array $cart        The whole cart, to follow bundle/composite parents.
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	private function is_cart_item_for_products( $cart_item, $product_ids, $cart ) {
+		foreach ( array( 'bundled_by', 'composite_parent' ) as $parent_key ) {
+			if ( ! empty( $cart_item[ $parent_key ] ) && isset( $cart[ $cart_item[ $parent_key ] ] ) ) {
+				return $this->is_cart_item_for_products( $cart[ $cart_item[ $parent_key ] ], $product_ids, $cart );
+			}
+		}
+
+		$ids = array_map( 'absint', $product_ids );
+
+		return in_array( absint( isset( $cart_item['product_id'] ) ? $cart_item['product_id'] : 0 ), $ids, true )
+			|| ( ! empty( $cart_item['variation_id'] ) && in_array( absint( $cart_item['variation_id'] ), $ids, true ) );
 	}
 
 

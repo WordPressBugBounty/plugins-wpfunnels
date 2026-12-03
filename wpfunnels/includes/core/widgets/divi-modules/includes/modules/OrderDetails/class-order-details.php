@@ -149,45 +149,39 @@ class WPFNL_Order_details extends ET_Builder_Module {
 
     public static  function get_order_details($props) {
 
-        $step_id = isset($_POST['current_page']['id']) ? $_POST['current_page']['id'] : get_the_ID();
-        if (isset($props['enable_order_overview']) && !empty($props['enable_order_overview']) ) {
-            $order_overview = $props['enable_order_overview'];
-            update_post_meta($step_id, '_wpfnl_thankyou_order_overview', $props['enable_order_overview']);
-        }else{
-            $order_overview = 'off';
-            update_post_meta( $step_id, '_wpfnl_thankyou_order_overview', 'off' );
-        }
+        $step_id = isset($_POST['current_page']['id']) ? absint( $_POST['current_page']['id'] ) : get_the_ID();
 
-        if (isset($props['enable_order_details']) && !empty($props['enable_order_details']) ) {
-            $order_details = $props['enable_order_details'];
-            update_post_meta($step_id, '_wpfnl_thankyou_order_details', $props['enable_order_details']);
-        }else{
-            $order_details = 'off';
-            update_post_meta( $step_id, '_wpfnl_thankyou_order_details', 'off' );
-        }
+        // Rendering also runs for visitors and for any post holding the
+        // shortcode, so only someone who may edit the step saves its settings.
+        $can_save = $step_id && current_user_can( 'edit_post', $step_id );
 
-        if (isset($props['enable_billing_details']) && !empty($props['enable_billing_details']) ) {
-            $billing_details = $props['enable_billing_details'];
-            update_post_meta($step_id, '_wpfnl_thankyou_billing_details', $props['enable_billing_details']);
-        }else{
-            $billing_details = 'off';
-            update_post_meta( $step_id, '_wpfnl_thankyou_billing_details', 'off' );
+        $toggles = array(
+            'enable_order_overview'   => '_wpfnl_thankyou_order_overview',
+            'enable_order_details'    => '_wpfnl_thankyou_order_details',
+            'enable_billing_details'  => '_wpfnl_thankyou_billing_details',
+            'enable_shipping_details' => '_wpfnl_thankyou_shipping_details',
+        );
+        $values  = array();
+        foreach ( $toggles as $prop => $meta_key ) {
+            $value = ! empty( $props[ $prop ] ) ? sanitize_html_class( $props[ $prop ] ) : '';
+            $value = '' !== $value ? $value : 'off';
+            $values[ $prop ] = $value;
+            if ( $can_save ) {
+                update_post_meta( $step_id, $meta_key, $value );
+            }
         }
-
-        if (isset($props['enable_shipping_details']) && !empty($props['enable_shipping_details']) ) {
-            $shipping_details = $props['enable_shipping_details'];
-            update_post_meta($step_id, '_wpfnl_thankyou_shipping_details', $props['enable_shipping_details']);
-        }else{
-            $shipping_details = 'off';
-            update_post_meta( $step_id, '_wpfnl_thankyou_shipping_details', 'off' );
-        }
+        $order_overview   = $values['enable_order_overview'];
+        $order_details    = $values['enable_order_details'];
+        $billing_details  = $values['enable_billing_details'];
+        $shipping_details = $values['enable_shipping_details'];
 
 
         add_filter( 'wpfunnels/show_dummy_order_details', '__return_true' );
 
-        $html = '<div class = "wpfnl-elementor-order-details-form wpfnl-elementor-display-order-overview-'.$order_overview.'  wpfnl-elementor-display-order-details-'.$order_details .' wpfnl-elementor-display-billing-address-'.$billing_details.' wpfnl-elementor-display-shipping-address-'.$shipping_details.'">
-				 '.do_shortcode( '[wpfunnels_order_details]' ).'
+        $html = '<div class = "wpfnl-elementor-order-details-form wpfnl-elementor-display-order-overview-'.esc_attr( $order_overview ).'  wpfnl-elementor-display-order-details-'.esc_attr( $order_details ) .' wpfnl-elementor-display-billing-address-'.esc_attr( $billing_details ).' wpfnl-elementor-display-shipping-address-'.esc_attr( $shipping_details ).'">
+				 '.\WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[wpfunnels_order_details]' ) ).'
 			</div>';
+        remove_filter( 'wpfunnels/show_dummy_order_details', '__return_true' );
         return $html;
     }
 

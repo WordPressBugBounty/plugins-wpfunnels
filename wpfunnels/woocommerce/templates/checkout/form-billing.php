@@ -19,6 +19,47 @@
 defined( 'ABSPATH' ) || exit;
 $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_heading_settings( 'billing' , get_the_ID() );
 
+$fields = $checkout->get_checkout_fields( 'billing' );
+
+/*
+ * Every WPFunnels layout renders billing_email up in its contact section — a
+ * visible field for guests, a hidden input for logged-in customers — matching how
+ * WooCommerce's own checkout keeps the email out of the billing address. Leaving it
+ * here too would emit the field twice, producing two inputs sharing
+ * id="billing_email", which breaks label association and browser autofill.
+ *
+ * This is unconditional rather than keyed off
+ * did_action( 'wpfunnels/modern_checkout_email_rendered' ): the contact section sits
+ * outside #customer_details, so the update_order_review fragment rebuilds the billing
+ * fieldset on its own, without the contact section having run in that request.
+ *
+ * WC_Checkout::get_checkout_fields() caches its result on first call, and the contact
+ * section calls it before this template runs, so a late woocommerce_checkout_fields
+ * filter cannot remove the field — it has to come out of the local copy here.
+ */
+// Companion email fields, such as a "Confirm email", render with it in the
+// contact section, see Wpfnl_functions::get_contact_section_fields().
+$fields = array_diff_key( $fields, \WPFunnels\Wpfnl_functions::get_contact_section_fields( $fields ) );
+unset( $fields['billing_email'] );
+
+/*
+ * With a shipping address the billing address hides behind "Use same address for billing",
+ * which copies each shipping field into its billing twin. A billing field with no shipping
+ * twin (billing phone on a store without a shipping phone, VAT number, PO reference...) can't
+ * be copied, so it stays visible: a required field the buyer can't see blocks the order.
+ */
+$wpfnl_billing_only_fields = array();
+if ( WC()->cart && WC()->cart->needs_shipping_address() ) {
+	$wpfnl_shipping_fields = $checkout->get_checkout_fields( 'shipping' );
+	foreach ( $fields as $key => $field ) {
+		$twin = 0 === strpos( $key, 'billing_' ) ? 'shipping_' . substr( $key, strlen( 'billing_' ) ) : '';
+		if ( '' === $twin || ! isset( $wpfnl_shipping_fields[ $twin ] ) ) {
+			$wpfnl_billing_only_fields[ $key ] = $field;
+			unset( $fields[ $key ] );
+		}
+	}
+}
+
 ?>
 <?php if ( WC()->cart && WC()->cart->needs_shipping_address() ) : ?>
 	<p class="form-row form-row-wide wpfnl-billing-same-as-shipping">
@@ -30,6 +71,16 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 			</span>
 		</label>
 	</p>
+<?php endif; ?>
+
+<?php if ( $wpfnl_billing_only_fields ) : ?>
+	<div class="wpfnl-billing-extra-fields woocommerce-billing-fields__field-wrapper">
+		<?php
+		foreach ( $wpfnl_billing_only_fields as $key => $field ) {
+			woocommerce_form_field( $key, $field, $checkout->get_value( $key ) );
+		}
+		?>
+	</div>
 <?php endif; ?>
 
 <?php $billing_container_style = ( WC()->cart && WC()->cart->needs_shipping_address() ) ? 'style="display: none;"' : ''; ?>
@@ -66,28 +117,7 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 
 	<div class="woocommerce-billing-fields__field-wrapper">
 		<?php
-		$fields = $checkout->get_checkout_fields( 'billing' );
-
-		/*
-		 * Every WPFunnels layout renders billing_email up in its contact section — a
-		 * visible field for guests, a hidden input for logged-in customers — matching how
-		 * WooCommerce's own checkout keeps the email out of the billing address. Leaving it
-		 * here too would emit the field twice, producing two inputs sharing
-		 * id="billing_email", which breaks label association and browser autofill.
-		 *
-		 * This is unconditional rather than keyed off
-		 * did_action( 'wpfunnels/modern_checkout_email_rendered' ): the contact section sits
-		 * outside #customer_details, so the update_order_review fragment rebuilds the billing
-		 * fieldset on its own, without the contact section having run in that request.
-		 *
-		 * WC_Checkout::get_checkout_fields() caches its result on first call, and the contact
-		 * section calls it before this template runs, so a late woocommerce_checkout_fields
-		 * filter cannot remove the field — it has to come out of the local copy here.
-		 */
-		// Companion email fields, such as a "Confirm email", render with it in the
-		// contact section, see Wpfnl_functions::get_contact_section_fields().
-		$fields = array_diff_key( $fields, \WPFunnels\Wpfnl_functions::get_contact_section_fields( $fields ) );
-		unset( $fields['billing_email'] );
+		// $fields: billing fields minus the contact section and billing-only fields (see the top).
 
 		foreach ( $fields as $key => $field ) {
 			woocommerce_form_field( $key, $field, $checkout->get_value( $key ) );
@@ -98,9 +128,24 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 	<?php do_action( 'woocommerce_after_checkout_billing_form', $checkout ); ?>
 </div>
 
+<?php
+/*
+ * The modern layouts render "Create an account?" and the account username / password
+ * fields in their contact section. Rendering them here too gave two inputs with
+ * id="createaccount" and two visible checkboxes for a new email. The contact section sits
+ * outside #customer_details, and the update_order_review fragment rebuilds this fieldset
+ * without it, so the layout is checked as well as the contact section's signal.
+ */
+$wpfnl_contact_owns_account = did_action( 'wpfunnels/modern_checkout_account_rendered' )
+	|| in_array( \WPFunnels\Wpfnl_functions::get_checkout_layout( get_the_ID() ), array( 'wpfnl-modern-checkout', 'wpfnl-modern-one-column' ), true );
+$wpfnl_account_fields       = $checkout->get_checkout_fields( 'account' );
+if ( $wpfnl_contact_owns_account ) {
+	unset( $wpfnl_account_fields['account_username'], $wpfnl_account_fields['account_password'] );
+}
+?>
 <?php if ( ! is_user_logged_in() && $checkout->is_registration_enabled() ) : ?>
 	<div class="woocommerce-account-fields">
-		<?php if ( ! $checkout->is_registration_required() ) : ?>
+		<?php if ( ! $checkout->is_registration_required() && ! $wpfnl_contact_owns_account ) : ?>
 
 			<p class="form-row form-row-wide create-account">
 				<label class="woocommerce-form__label woocommerce-form__label-for-checkbox checkbox">
@@ -112,10 +157,10 @@ $hide_section_settings = \WPFunnels\Wpfnl_functions::get_checkout_section_headin
 
 		<?php do_action( 'woocommerce_before_checkout_registration_form', $checkout ); ?>
 
-		<?php if ( $checkout->get_checkout_fields( 'account' ) ) : ?>
+		<?php if ( $wpfnl_account_fields ) : ?>
 
 			<div class="create-account">
-				<?php foreach ( $checkout->get_checkout_fields( 'account' ) as $key => $field ) : ?>
+				<?php foreach ( $wpfnl_account_fields as $key => $field ) : ?>
 					<?php woocommerce_form_field( $key, $field, $checkout->get_value( $key ) ); ?>
 				<?php endforeach; ?>
 				<div class="clear"></div>

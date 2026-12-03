@@ -537,7 +537,7 @@ class Order_Details extends Widget_Base
        	?>
 		<?php if( !isset($_GET['optin']) ) { ?>
 			<div class = "wpfnl-elementor-order-details-form wpfnl-elementor-display-order-overview-<?php echo esc_attr( $order_overview ); ?> wpfnl-elementor-display-order-details-<?php echo esc_attr( $order_details ); ?> wpfnl-elementor-display-billing-address-<?php echo esc_attr( $billing_details ); ?> wpfnl-elementor-display-shipping-address-<?php echo esc_attr( $shipping_details ); ?>">
-				<?php echo do_shortcode( '[wpfunnels_order_details]' ); ?>
+				<?php echo \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[wpfunnels_order_details]' ) ); ?>
 			</div>
 		<?php }
 

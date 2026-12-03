@@ -271,12 +271,19 @@ class Wpfnl_Stripe_payment_process {
             return $request;
         }
 
+        $pm_types = ( ! empty( $request['payment_method_types'] ) && is_array( $request['payment_method_types'] ) )
+            ? array_values( $request['payment_method_types'] )
+            : array();
+
         if ( $has_ct ) {
             // Confirmation token flow (ECE with Optimised Checkout Element):
             // setup_future_usage must be set inside payment_method_options.
-            $pm_type = 'card';
-            if ( ! empty( $request['payment_method_types'] ) && is_array( $request['payment_method_types'] ) ) {
-                $pm_type = reset( $request['payment_method_types'] );
+            $pm_type = $pm_types ? reset( $pm_types ) : 'card';
+
+            // Methods that can't be saved (Alipay, EPS, P24, Multibanco, OXXO, Afterpay...) make Stripe
+            // reject the whole PaymentIntent when setup_future_usage is set, so the main order fails.
+            if ( ! $this->is_reusable_payment_method_type( $pm_type ) ) {
+                return $request;
             }
             if ( ! isset( $request['payment_method_options'] ) ) {
                 $request['payment_method_options'] = [];
@@ -286,13 +293,76 @@ class Wpfnl_Stripe_payment_process {
             }
         } else {
             // Payment method flow (ECE with classic pm_ or saved token):
-            // setup_future_usage is set at the top level of the PI request.
+            // setup_future_usage is set at the top level of the PI request, where Stripe checks it
+            // against every type in payment_method_types. Dynamic payment methods send no types,
+            // so read the type from the payment method itself.
+            if ( ! $pm_types ) {
+                $pm_types = $this->get_payment_method_types_from_pm( $request['payment_method'] );
+            }
+            if ( ! $pm_types ) {
+                return $request;
+            }
+            foreach ( $pm_types as $type ) {
+                if ( ! $this->is_reusable_payment_method_type( $type ) ) {
+                    return $request;
+                }
+            }
+
             if ( empty( $request['setup_future_usage'] ) ) {
                 $request['setup_future_usage'] = 'off_session';
             }
         }
 
         return $request;
+    }
+
+
+    /**
+     * Check if WooCommerce Stripe can save a payment method type for later charges.
+     *
+     * Uses the method's own is_reusable() flag, the same check WooCommerce Stripe makes before it
+     * asks Stripe to save a payment method. Unknown types count as not reusable.
+     *
+     * @param string $type Stripe payment method type, e.g. card, link, alipay.
+     * @return bool
+     *
+     * @since 3.13.8
+     */
+    private function is_reusable_payment_method_type( $type ) {
+        if ( ! is_string( $type ) || '' === $type ) {
+            return false;
+        }
+
+        if ( ! class_exists( '\\WC_Stripe_UPE_Payment_Gateway' ) || ! method_exists( '\\WC_Stripe_UPE_Payment_Gateway', 'get_payment_method_instance' ) ) {
+            // WooCommerce Stripe without UPE: only cards are saved.
+            return in_array( $type, array( 'card', 'link' ), true );
+        }
+
+        $payment_method = \WC_Stripe_UPE_Payment_Gateway::get_payment_method_instance( $type );
+
+        return $payment_method && method_exists( $payment_method, 'is_reusable' ) && $payment_method->is_reusable();
+    }
+
+
+    /**
+     * Read the type of a Stripe payment method, for requests that list no payment_method_types.
+     *
+     * @param string $payment_method_id Stripe payment method id (pm_...).
+     * @return string[] The type, or an empty array when it can't be read.
+     *
+     * @since 3.13.8
+     */
+    private function get_payment_method_types_from_pm( $payment_method_id ) {
+        if ( ! is_string( $payment_method_id ) || 0 !== strpos( $payment_method_id, 'pm_' ) ) {
+            return array();
+        }
+
+        $payment_method = WC_Stripe_API::get_payment_method( $payment_method_id );
+        if ( ! is_object( $payment_method ) || ! empty( $payment_method->error ) || empty( $payment_method->type ) ) {
+            return array();
+        }
+
+        return array( $payment_method->type );
     }
 
 
@@ -828,6 +898,101 @@ class Wpfnl_Stripe_payment_process {
     }
 
     /**
+     * The offer step a charge is for: the posted step, else the offer product's.
+     *
+     * @param array $offer_product Offer product data.
+     * @return int
+     */
+    private function get_offer_step_id( $offer_product ) {
+        $step_id = filter_input( INPUT_POST, 'step_id', FILTER_VALIDATE_INT );
+        if ( ! $step_id && isset( $offer_product['step_id'] ) ) {
+            $step_id = intval( $offer_product['step_id'] );
+        }
+        return (int) $step_id;
+    }
+
+    /**
+     * The Stripe publishable key for the current mode.
+     *
+     * @return string
+     */
+    private function get_publishable_key() {
+        $settings = get_option( 'woocommerce_stripe_settings', array() );
+        $key      = ( ! empty( $settings['testmode'] ) && 'yes' === $settings['testmode'] ) ? 'test_publishable_key' : 'publishable_key';
+        return ! empty( $settings[ $key ] ) ? $settings[ $key ] : '';
+    }
+
+    /**
+     * Confirm an offer intent with the buyer present, so a card that needs 3DS
+     * can be authenticated on the offer page. The intent is remembered on the
+     * order so the next accept request uses it instead of charging again.
+     *
+     * @param \WC_Order $order         Parent order.
+     * @param object    $order_source  Prepared Stripe source.
+     * @param string    $intent_id     PaymentIntent id.
+     * @param array     $offer_product Offer product data.
+     * @param int       $step_id       Offer step id.
+     * @return object Confirmed intent or an error object.
+     */
+    private function confirm_offer_intent_on_session( $order, $order_source, $intent_id, $offer_product, $step_id ) {
+        $intent = \WC_Stripe_API::request(
+            array( 'payment_method' => $order_source->source ),
+            'payment_intents/' . $intent_id . '/confirm'
+        );
+
+        if ( empty( $intent->error ) && $step_id ) {
+            $order->update_meta_data( '_wpfnl_stripe_auth_intent_' . $step_id, $intent->id );
+            $order->update_meta_data( '_wpfnl_stripe_intent_product_' . $step_id, isset( $offer_product['id'] ) ? absint( $offer_product['id'] ) : 0 );
+            $order->save();
+        }
+
+        return $intent;
+    }
+
+    /**
+     * The offer intent waiting on the buyer's authentication for this step, if it
+     * still matches the offer being accepted. A succeeded intent is the offer's
+     * charge; one still waiting on 3DS is offered again. A stale one is dropped.
+     *
+     * @param \WC_Order $order         Parent order.
+     * @param array     $offer_product Offer product data.
+     * @param int       $step_id       Offer step id.
+     * @return object|null
+     */
+    private function get_pending_offer_intent( $order, $offer_product, $step_id ) {
+        if ( ! $step_id ) {
+            return null;
+        }
+        $meta_key  = '_wpfnl_stripe_auth_intent_' . $step_id;
+        $intent_id = $order->get_meta( $meta_key );
+        if ( ! $intent_id || 0 !== strpos( $intent_id, 'pi_' ) ) {
+            return null;
+        }
+
+        $intent = \WC_Stripe_API::retrieve( 'payment_intents/' . $intent_id );
+        if ( empty( $intent->id ) || ! empty( $intent->error ) ) {
+            return null;
+        }
+
+        $matches = isset( $offer_product['price'], $offer_product['id'] )
+            && (int) \WC_Stripe_Helper::get_stripe_amount( $offer_product['price'] ) === (int) $intent->amount
+            && strtolower( $intent->currency ) === strtolower( $order->get_currency() )
+            && absint( $order->get_meta( '_wpfnl_stripe_intent_product_' . $step_id ) ) === absint( $offer_product['id'] );
+
+        if ( $matches && in_array( $intent->status, array( 'succeeded', 'requires_capture', 'requires_action' ), true ) ) {
+            return $intent;
+        }
+
+        // Stale: free the buyer's card and forget it.
+        if ( in_array( $intent->status, array( 'requires_payment_method', 'requires_confirmation', 'requires_action' ), true ) ) {
+            \WC_Stripe_API::request( array(), 'payment_intents/' . $intent->id . '/cancel' );
+        }
+        $order->delete_meta_data( $meta_key );
+        $order->save();
+        return null;
+    }
+
+    /**
      * process the offer payment
      *
      * @param $order
@@ -862,13 +1027,37 @@ class Wpfnl_Stripe_payment_process {
         // Express Checkout Element (Apple Pay / Google Pay) stores a PaymentMethod (pm_xxx).
         // These must be charged using Payment Intents, not the legacy Charges API.
         if ( 0 === strpos( $order_source->source, 'pm_' ) ) {
-            $intent = $this->create_intent( $order, $order_source, $offer_product );
-            
+            $step_id = $this->get_offer_step_id( $offer_product );
+
+            // The buyer may already have authenticated this offer (3DS) on an earlier click.
+            $intent = $this->get_pending_offer_intent( $order, $offer_product, $step_id );
+            if ( ! $intent ) {
+                $intent = $this->create_intent( $order, $order_source, $offer_product );
+
+                // The card needs the buyer to authenticate. They are on the offer page,
+                // so confirm on-session and let the offer script show the 3DS prompt.
+                if ( ! empty( $intent->error->code ) && 'authentication_required' === $intent->error->code && ! empty( $intent->error->payment_intent->id ) ) {
+                    $intent = $this->confirm_offer_intent_on_session( $order, $order_source, $intent->error->payment_intent->id, $offer_product, $step_id );
+                }
+            }
+
             if ( ! empty( $intent->error ) ) {
                 $result['message'] = $intent->error->message;
                 return $result;
             }
-            
+
+            if ( isset( $intent->status ) && 'requires_action' === $intent->status ) {
+                $result['requires_action'] = true;
+                $result['intent_secret']   = $intent->client_secret;
+                $result['stripe_pk']       = $this->get_publishable_key();
+                $result['message']         = __( 'Please confirm the payment with your bank.', 'wpfnl' );
+                return $result;
+            }
+
+            if ( $step_id ) {
+                $order->delete_meta_data( '_wpfnl_stripe_auth_intent_' . $step_id );
+            }
+
             // Payment Intents are confirmed immediately when created with confirm=true.
             // Check if the charge was successful.
             // Use get_latest_charge_from_intent() to support both old charges->data
@@ -1028,7 +1217,7 @@ class Wpfnl_Stripe_payment_process {
 
 				// WC Stripe 10.x moved fee/net helpers from WC_Stripe_Helper to WC_Stripe_Order_Helper.
 				if ( class_exists( 'WC_Stripe_Order_Helper' ) ) {
-					$order_helper = WC_Stripe_Order_Helper::get_instance();
+					$order_helper = \WC_Stripe_Order_Helper::get_instance();
 					$fee_current  = $order_helper->get_stripe_fee( $order );
 					$net_current  = $order_helper->get_stripe_net( $order );
 					$fee          = (float) $fee_current + (float) $fee_refund;

@@ -128,6 +128,7 @@ class Module extends Wpfnl_Frontend_Module
 		add_action( 'wp_ajax_nopriv_wpfnl_customer_login', [$this, 'wpfnl_customer_login'] );
 
 		add_action( 'woocommerce_before_calculate_totals', [$this, 'custom_price_to_cart_item'], 9999);
+		add_filter( 'wpfunnels/modify_order_bump_product_price', [ __CLASS__, 'convert_order_bump_display_price' ] );
 		add_action( 'woocommerce_before_checkout_form', [$this, 'apply_auto_coupon'], 9999);
 
 		add_action( 'wp_ajax_nopriv_wpfnl_checkout_cart', [$this, 'wpfnl_checkout_cart']);
@@ -145,6 +146,7 @@ class Module extends Wpfnl_Frontend_Module
 		// Before the default priority, so a site's own filter still has the last word.
 		add_filter( 'wpfunnels_woo_customer_info_text', array( $this, 'filter_customer_info_heading' ), 5 );
 		add_filter( 'woocommerce_checkout_fields', array($this, 'set_option_data_in_checkout_filed'),10 );
+		add_filter( 'woocommerce_checkout_posted_data', array( $this, 'copy_shipping_to_billing' ) );
 		add_filter( 'woocommerce_available_payment_gateways', array($this, 'conditional_payment_gateways'),10 );
 		add_action( 'woocommerce_checkout_after_customer_details', array( $this, 'add_custom_shipping_section' ), 10 );
 		add_action( 'wpfunnels/after_order_total', array( $this, 'display_custom_coupon_field' ), 5 );
@@ -291,9 +293,16 @@ class Module extends Wpfnl_Frontend_Module
 	 * @return bool
 	 */
 	public function allow_empty_cart_order_review( $expired ) {
-		if ( WC()->session && WC()->session->get( 'wpfnl_checkout_preview_mode' ) ) {
+		if ( ! WC()->session || ! WC()->session->get( 'wpfnl_checkout_preview_mode' ) ) {
+			return $expired;
+		}
+
+		// Only an editor previewing the step keeps the empty order review.
+		if ( Wpfnl_functions::can_preview_empty_checkout( Wpfnl_functions::get_checkout_id_from_post() ) ) {
 			return false;
 		}
+
+		Wpfnl_functions::clear_checkout_preview_mode();
 		return $expired;
 	}
 
@@ -586,6 +595,13 @@ class Module extends Wpfnl_Frontend_Module
 		$checkout_id = sanitize_text_field( wp_unslash( $_POST['_wpfunnels_checkout_id'] ) );
 		$funnel_id   = isset( $_POST['_wpfunnels_funnel_id'] ) ? sanitize_text_field( wp_unslash( $_POST['_wpfunnels_funnel_id'] ) ) : '';
 
+		// The step and funnel ids are form values. Link the order to a funnel step
+		// only when it is the checkout page this session loaded, in its own funnel;
+		// otherwise it stays an ordinary WooCommerce order.
+		if ( ! Wpfnl_functions::is_expected_checkout( $checkout_id, $funnel_id ) ) {
+			return;
+		}
+
 		// Load order once for all meta operations.
 		$order = wc_get_order( $order_id );
 		if ( ! $order || is_wp_error( $order ) ) {
@@ -645,7 +661,7 @@ class Module extends Wpfnl_Frontend_Module
 					&& 'original' !== $discount['discountOptions']
 					&& 'sale' !== $discount['discountapplyto'];
 
-				$total = $helper->get_custom_subtotal( $is_regular );
+				$total = $helper->get_step_products_subtotal( $checkout_id, $funnel_id, $is_regular );
 				$helper->apply_discount_and_update_total( $order, $total, $discount, $is_main_product_in_cart );
 			}
 
@@ -678,7 +694,12 @@ class Module extends Wpfnl_Frontend_Module
 	 */
     public function initialize_cart_data() {
         global $post;
-		if ( isset($_REQUEST['wc-ajax']) && ( 'apply_coupon' === $_REQUEST['wc-ajax'] || 'wc_stripe_get_cart_details' === $_REQUEST['wc-ajax'] ) ) {
+
+		// Never reset the cart on AJAX requests (add_to_cart, get_refreshed_fragments, update_order_review,
+		// checkout, gateway endpoints...). The cart is set up when the checkout step page loads. On wc-ajax
+		// the global $post is the front page, so a checkout step used as the homepage replaced the shopper's
+		// cart on every shop AJAX call, and reset a chosen quantity on its own order review refresh.
+		if ( wp_doing_ajax() || isset( $_REQUEST['wc-ajax'] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Recommended
 			return;
 		}
 
@@ -694,12 +715,13 @@ class Module extends Wpfnl_Frontend_Module
 			return;
 		}
 
-		$checkout_id = '';
-		if( wp_doing_ajax()  ){
-			$checkout_id = Wpfnl_functions::get_checkout_id_from_post($_POST);
-		}
+		$checkout_id = $post->ID;
 
-        $checkout_id = !$checkout_id ? $post->ID : $checkout_id;
+		// This session is on this funnel checkout: its posted step id is trusted
+		// for the step discount only when it matches.
+		if ( Wpfnl_functions::check_if_this_is_step_type_by_id( $checkout_id, 'checkout' ) && Wpfnl_functions::check_if_this_is_step_type( 'checkout' ) ) {
+			Wpfnl_functions::remember_checkout_step( $checkout_id );
+		}
 
         // Returns if the post id is not funnel checkout type.
         if(
@@ -717,10 +739,6 @@ class Module extends Wpfnl_Frontend_Module
         }
 
 
-		if(  isset($_REQUEST['wc-ajax']) && Wpfnl_functions::is_wc_active() && !WC()->cart->is_empty() && WC()->cart->has_discount()){
-			return;
-		}
-
         $funnel_id = get_post_meta( $checkout_id, '_funnel_id', true );
 
         // Returns in case of invalid funnel id or if the funnel id is `lms` type.
@@ -734,6 +752,38 @@ class Module extends Wpfnl_Frontend_Module
         Wpfnl_functions::clear_order_bump_cookie();
 
         $this->add_funnel_products_to_cart( $checkout_id, $funnel_id );
+    }
+
+
+    /**
+     * "Use same address for billing": copy the shipping address into billing on the server.
+     *
+     * The funnel checkout shows the shipping address and hides billing behind that box. The
+     * script copies the values as the buyer types, but only on the page; doing it here too makes
+     * the order right without JavaScript and for every field that has a shipping twin (extra
+     * fields included). Billing-only fields are left as posted.
+     *
+     * @param array $data Posted checkout data.
+     *
+     * @return array
+     * @since 3.13.10
+     */
+    public function copy_shipping_to_billing( $data ) {
+        if ( ! is_array( $data ) || empty( $_POST['billing_same_as_shipping'] ) || ! Wpfnl_functions::get_checkout_id_from_post_data() ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- WooCommerce verified the checkout nonce.
+            return $data;
+        }
+
+        foreach ( $data as $key => $value ) {
+            if ( 0 !== strpos( $key, 'shipping_' ) ) {
+                continue;
+            }
+            $billing_key = 'billing_' . substr( $key, strlen( 'shipping_' ) );
+            if ( array_key_exists( $billing_key, $data ) ) {
+                $data[ $billing_key ] = $value;
+            }
+        }
+
+        return $data;
     }
 
 
@@ -820,86 +870,10 @@ class Module extends Wpfnl_Frontend_Module
 		$price_type = $this->get_product_price_type( $funnel_id, $checkout_id );
 
         if( $product_array && is_array( $product_array )) {
+            // Product options "select one": the buyer picks one product, so start with the first.
+            $product_array = $this->limit_to_selectable_product( $product_array, $checkout_id );
             foreach( $product_array as $product ) {
-				if( isset( $product[ "id" ] ) && isset( $product[ "quantity" ] ) && ( !isset($product['funnel_id']) ||  (isset($product['funnel_id']) && (int)$funnel_id === (int)$product['funnel_id']) ) ) {
-                    $product_id = !empty($product['variation_id']) ? $product[ "variation_id" ] : $product[ "id" ];
-                    $quantity   = $product[ "quantity" ];
-                    $_product   = $product_id ? wc_get_product( $product_id ) : null;
-
-                    if( $_product instanceof \WC_Product ) {
-                        //check if product type is variable or not from $_product object.
-
-                        if( 'variable' === $_product->get_type() || 'variable-subscription' === $_product->get_type() ) {
-                            $this->add_default_variation( $product_id, $_product, $quantity, $price_type );
-                            continue;
-                        }
-
-                        $product_type = $_product->get_type();
-
-                        if( 'variation' === $product_type || 'subscription_variation' === $product_type ) {
-							$is_perfect_variation = Wpfnl_functions::is_perfect_variations( $product_id );
-							$type = empty($is_perfect_variation['status']) ? 'single-variation' : 'variation';
-                            $this->add_variaiton_product_in_cart( $product_id, $quantity, $price_type, $type, [], null );
-                            continue;
-                        }
-
-						$product_object = wc_get_product( $product_id );
-
-						if ( is_a( $product_object, 'WC_Product_Bundle' ) ) {
-
-							if( $price_type == 'original' ||  $price_type == 'sale' ){
-								$custom_data = [
-									'custom_price' 	=> $product_object->get_bundle_price('min') || 0 == $product_object->get_bundle_price('min') ? $product_object->get_bundle_price('min') : $product_object->get_bundle_regular_price( 'min' ),
-									'product_type'  => $product_type
-								];
-							}else{
-								$custom_data = [
-									'custom_price' 	=> $product_object->get_bundle_regular_price( 'min' ) ? $product_object->get_bundle_regular_price( 'min' ) : $product_object->get_bundle_price('min'),
-									'product_type'  => $product_type
-								];
-							}
-							$is_bundle_exist = true;
-
-						}else{
-							$is_bundle_exist = false;
-							if( $price_type == 'original' ||  $price_type == 'sale' ){
-								$custom_data = [
-									'custom_price' 	=> $this->get_product_base_price( $product_object ),
-									'product_type'  => $product_type
-								];
-							}else{
-								$custom_data = [
-									'custom_price' 	=> get_post_meta($product_id, '_regular_price', true) ? get_post_meta($product_id, '_regular_price', true) : get_post_meta($product_id, '_price', true),
-									'product_type'  => $product_type
-								];
-							}
-
-						}
-
-
-
-						/**
-						 * Apply filters to modify the product price data.
-						 *
-						 * @param float $custom_price The custom price of the product.
-						 * @return float The modified custom price.
-						 *
-						 * @since 3.1.2
-						 */
-
-						$custom_data['custom_price'] = apply_filters( 'wpfunnels/modify_main_product_price_data', $custom_data['custom_price'] );
-						if( (wp_doing_ajax() && $is_bundle_exist) ){
-							$custom_data = [];
-						}
-						if( 'composite' === $product_object->get_type() ){
-							$is_regular = $price_type == 'original' ||  $price_type == 'sale' ? false : true;
-							Wpfnl_functions::add_composite_product_to_cart_with_defaults( $product_id, $quantity,$is_regular );
-						}else{
-							WC()->cart->add_to_cart( $product_id, $quantity, '' , array(), $custom_data );
-						}
-
-                    }
-                }
+                $this->add_funnel_product_to_cart( $product, $funnel_id, $checkout_id, $price_type );
             }
         }
 
@@ -918,6 +892,129 @@ class Module extends Wpfnl_Frontend_Module
 		do_action( 'wpfunnels/after_init_checkout', $funnel_id );
     }
 
+
+    /**
+     * Add one checkout step product to the cart the way the funnel checkout does: variable
+     * products get a buyable variation, and the funnel price data (custom price, product
+     * type) is attached so the step's discount applies.
+     *
+     * Used to fill the funnel checkout and by the product options switcher.
+     *
+     * @param array      $product     Step product data (id, quantity, optional variation_id / funnel_id).
+     * @param int|string $funnel_id   Funnel ID.
+     * @param int|string $checkout_id Checkout step ID.
+     * @param string     $price_type  Funnel price type; looked up when empty.
+     *
+     * @return bool Whether the product was handed to the cart.
+     * @since 3.13.10
+     */
+    public function add_funnel_product_to_cart( $product, $funnel_id, $checkout_id, $price_type = '' ) {
+        if ( ! isset( $product['id'], $product['quantity'] ) ) {
+            return false;
+        }
+        if ( isset( $product['funnel_id'] ) && (int) $funnel_id !== (int) $product['funnel_id'] ) {
+            return false;
+        }
+        if ( ! $price_type ) {
+            $price_type = $this->get_product_price_type( $funnel_id, $checkout_id );
+        }
+
+        $product_id = ! empty( $product['variation_id'] ) ? $product['variation_id'] : $product['id'];
+        $quantity   = $product['quantity'];
+        $_product   = $product_id ? wc_get_product( $product_id ) : null;
+
+        if ( ! $_product instanceof \WC_Product ) {
+            return false;
+        }
+
+        if ( 'variable' === $_product->get_type() || 'variable-subscription' === $_product->get_type() ) {
+            $this->add_default_variation( $product_id, $_product, $quantity, $price_type );
+            return true;
+        }
+
+        $product_type = $_product->get_type();
+
+        if ( 'variation' === $product_type || 'subscription_variation' === $product_type ) {
+            $is_perfect_variation = Wpfnl_functions::is_perfect_variations( $product_id );
+            $type                 = empty( $is_perfect_variation['status'] ) ? 'single-variation' : 'variation';
+            $this->add_variaiton_product_in_cart( $product_id, $quantity, $price_type, $type, [], null );
+            return true;
+        }
+
+        $product_object = $_product;
+
+        if ( is_a( $product_object, 'WC_Product_Bundle' ) ) {
+            if ( $price_type == 'original' || $price_type == 'sale' ) {
+                $custom_data = [
+                    'custom_price' => $product_object->get_bundle_price( 'min' ) || 0 == $product_object->get_bundle_price( 'min' ) ? $product_object->get_bundle_price( 'min' ) : $product_object->get_bundle_regular_price( 'min' ),
+                    'product_type' => $product_type,
+                ];
+            } else {
+                $custom_data = [
+                    'custom_price' => $product_object->get_bundle_regular_price( 'min' ) ? $product_object->get_bundle_regular_price( 'min' ) : $product_object->get_bundle_price( 'min' ),
+                    'product_type' => $product_type,
+                ];
+            }
+            $is_bundle_exist = true;
+        } else {
+            $is_bundle_exist = false;
+            if ( $price_type == 'original' || $price_type == 'sale' ) {
+                $custom_data = [
+                    'custom_price' => $this->get_product_base_price( $product_object ),
+                    'product_type' => $product_type,
+                ];
+            } else {
+                $custom_data = [
+                    'custom_price' => get_post_meta( $product_id, '_regular_price', true ) ? get_post_meta( $product_id, '_regular_price', true ) : get_post_meta( $product_id, '_price', true ),
+                    'product_type' => $product_type,
+                ];
+            }
+        }
+
+        /**
+         * Apply filters to modify the product price data.
+         *
+         * @param float $custom_price The custom price of the product.
+         * @return float The modified custom price.
+         *
+         * @since 3.1.2
+         */
+        $custom_data['custom_price'] = apply_filters( 'wpfunnels/modify_main_product_price_data', $custom_data['custom_price'] );
+        if ( wp_doing_ajax() && $is_bundle_exist ) {
+            $custom_data = [];
+        }
+        if ( 'composite' === $product_object->get_type() ) {
+            $is_regular = $price_type == 'original' || $price_type == 'sale' ? false : true;
+            Wpfnl_functions::add_composite_product_to_cart_with_defaults( $product_id, $quantity, $is_regular );
+        } else {
+            WC()->cart->add_to_cart( $product_id, $quantity, '', array(), $custom_data );
+        }
+
+        return true;
+    }
+
+
+    /**
+     * With product options set to "select one", keep only the first step product.
+     *
+     * @param array      $product_array Step products.
+     * @param int|string $checkout_id   Checkout step ID.
+     *
+     * @return array
+     * @since 3.13.10
+     */
+    private function limit_to_selectable_product( $product_array, $checkout_id ) {
+        $options = get_post_meta( $checkout_id, '_wpfnl_checkout_product_options', true );
+        if ( ! is_array( $options ) || 'yes' !== ( isset( $options['isEnabled'] ) ? $options['isEnabled'] : '' ) || 'select_one' !== ( isset( $options['condition'] ) ? $options['condition'] : '' ) ) {
+            return $product_array;
+        }
+        foreach ( $product_array as $product ) {
+            if ( ! empty( $product['id'] ) ) {
+                return array( $product );
+            }
+        }
+        return $product_array;
+    }
 
 	public function add_bundle_product_in_cart( $product_id,$quantity, $custom_data , $bundled_items_data ){
 		/**
@@ -999,16 +1096,20 @@ class Module extends Wpfnl_Frontend_Module
      * @since 2.7.11
      */
     private function get_first_variation_id( $parent_id ) {
-        $product_id = get_posts( [
-            'post_parent' => $parent_id,
-            'fields'      => 'ids',
-            'post_type'   => 'product_variation',
-            'post_status' => [ 'private', 'publish' ],
-            'numberposts' => 1,
-            'orderby'     => 'menu_order',
-            'order'       => 'asc'
-        ] );
-        return !empty( $product_id[ 0 ] ) ? $product_id[ 0 ] : null;
+        $parent = wc_get_product( $parent_id );
+        if ( ! $parent instanceof \WC_Product ) {
+            return null;
+        }
+
+        // The first variation a buyer can actually buy: a disabled (private), out-of-stock or
+        // unpriced first variation left the funnel checkout empty.
+        foreach ( $parent->get_children() as $child_id ) {
+            $variation = wc_get_product( $child_id );
+            if ( $variation && 'publish' === $variation->get_status() && $variation->is_purchasable() && $variation->is_in_stock() ) {
+                return $child_id;
+            }
+        }
+        return null;
     }
 
 	/**
@@ -1158,10 +1259,33 @@ class Module extends Wpfnl_Frontend_Module
         $formatted_variation = [];
 
         foreach( $var_attributes as $key => $value ) {
-            $value = $value ?: strtolower( $this->get_first_attribute_value( $key, $parent_product ) );
+            $value = '' !== (string) $value ? $value : $this->get_first_attribute_slug( $key, $parent_product );
             $formatted_variation[ "attribute_{$key}" ] = $value;
         }
         return $formatted_variation;
+    }
+
+    /**
+     * The first value WooCommerce accepts for a variation attribute of a product.
+     *
+     * @param string       $key      The attribute key (e.g. "pa_color" or "colour").
+     * @param \WC_Product  $product  The variable (parent) product.
+     *
+     * @return string
+     * @since 3.13.10
+     */
+    private function get_first_attribute_slug( $key, \WC_Product $product ) {
+        // WooCommerce only accepts one of the attribute's slugs for an "any" attribute: the term
+        // slug for a taxonomy attribute ("dark-blue"), the option as entered for a custom one
+        // ("Blue"). A lower-cased display value failed with "Invalid value posted".
+        $attributes = $product->get_attributes();
+        if ( isset( $attributes[ $key ] ) && $attributes[ $key ] instanceof \WC_Product_Attribute ) {
+            $slugs = $attributes[ $key ]->get_slugs();
+            if ( ! empty( $slugs ) ) {
+                return (string) reset( $slugs );
+            }
+        }
+        return strtolower( $this->get_first_attribute_value( $key, $product ) );
     }
 
     /**
@@ -1256,6 +1380,12 @@ class Module extends Wpfnl_Frontend_Module
 	{
 		if ( wp_doing_ajax() && !WC()->session->__isset('reload_checkout')) {
 			foreach ($cart->cart_contents as $key => $value) {
+				// No stored base price ('' when the product's price only exists through a filter,
+				// e.g. a currency or price plugin): keep the product's own price. floatval( '' )
+				// used to set the line to 0.
+				if ( isset( $value['custom_price'] ) && ! is_numeric( $value['custom_price'] ) ) {
+					continue;
+				}
 				if (isset($value['custom_price'])) {
 					/**
 					 * Filter the custom price applied to a funnel cart item during the
@@ -1278,10 +1408,208 @@ class Module extends Wpfnl_Frontend_Module
 						continue;
 					}
 
-					$value['data']->set_price(floatval($custom_price));
+					if ( null !== self::get_priced_line( $value['data'] ) ) {
+						// Already priced by this callback earlier in the request and nothing changed it since.
+						continue;
+					}
+
+					list( $custom_price, $rate ) = $this->convert_custom_price_for_line( $value['data'], floatval( $custom_price ) );
+					$value['data']->set_price( $custom_price );
+					self::$priced_lines[ spl_object_id( $value['data'] ) ] = array(
+						'line'  => \WeakReference::create( $value['data'] ),
+						'price' => (float) $value['data']->get_price( 'edit' ),
+						'rate'  => $rate,
+					);
 				}
 			}
 		}
+	}
+
+	/**
+	 * Cart line objects this module priced in the current request, keyed by spl_object_id():
+	 * the object (weakly held, since PHP reuses an id once its object is freed), the price set
+	 * and the currency rate used.
+	 *
+	 * @var array[]
+	 * @since 3.13.10
+	 */
+	private static $priced_lines = array();
+
+	/**
+	 * What this module recorded when it priced a cart line object, or null when it hasn't, or
+	 * something changed the line's price since.
+	 *
+	 * @param \WC_Product $product Cart line product.
+	 *
+	 * @return array|null
+	 * @since 3.13.10
+	 */
+	private static function get_priced_line( \WC_Product $product ) {
+		$line_id = spl_object_id( $product );
+		if ( ! isset( self::$priced_lines[ $line_id ] ) ) {
+			return null;
+		}
+
+		$entry = self::$priced_lines[ $line_id ];
+		if ( $entry['line']->get() !== $product || (float) $product->get_price( 'edit' ) !== $entry['price'] ) {
+			return null;
+		}
+
+		return $entry;
+	}
+
+	/**
+	 * Whether the shopper sees a currency other than the store currency (a currency switcher is active).
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function is_foreign_currency() {
+		return get_woocommerce_currency() !== get_option( 'woocommerce_currency' );
+	}
+
+	/**
+	 * Convert a funnel line's store-currency price into the shopper's currency, the way the
+	 * active currency switcher converts that line.
+	 *
+	 * Switchers work in one of three ways:
+	 *  - early: set_price( converted ) in woocommerce_before_calculate_totals, before this runs.
+	 *    The line's price no longer matches the product's stored price; use that rate.
+	 *  - on read, for any price (e.g. CURCY): set_price( base ) is converted when read. Keep it.
+	 *  - on read, but not a price changed with set_price() (e.g. Price Based on Country):
+	 *    convert here with the rate the switcher gives the unchanged product.
+	 *
+	 * Only runs when the shopper's currency differs from the store currency, so price changes by
+	 * other plugins in the store currency are still replaced as before.
+	 *
+	 * @param \WC_Product $product      Cart line product.
+	 * @param float       $custom_price Funnel price in the store currency.
+	 *
+	 * @return array { 0: float price to set on the line, 1: float currency rate }
+	 * @since 3.13.10
+	 */
+	private function convert_custom_price_for_line( \WC_Product $product, $custom_price ) {
+		if ( ! self::is_foreign_currency() || $custom_price <= 0 ) {
+			return array( $custom_price, 1.0 );
+		}
+
+		$early_rate = self::get_early_switcher_rate( $product );
+		if ( null !== $early_rate ) {
+			return array( $custom_price * $early_rate, $early_rate );
+		}
+
+		// Does the switcher convert a price set with set_price() when it is read?
+		$product->set_price( $custom_price );
+		$read_price = (float) $product->get_price();
+		if ( abs( $read_price - $custom_price ) > 0.0001 ) {
+			return array( $custom_price, $read_price / $custom_price );
+		}
+
+		$rate = self::get_product_currency_rate( $product );
+		return array( $custom_price * $rate, $rate );
+	}
+
+	/**
+	 * Rate an early switcher applied to a cart line with set_price(), or null if the line still
+	 * has the product's stored price.
+	 *
+	 * @param \WC_Product $product Cart line product.
+	 *
+	 * @return float|null
+	 * @since 3.13.10
+	 */
+	private static function get_early_switcher_rate( \WC_Product $product ) {
+		$data    = $product->get_data();
+		$stored  = isset( $data['price'] ) ? (float) $data['price'] : 0.0;
+		$current = (float) $product->get_price( 'edit' );
+		if ( $stored <= 0 || $current <= 0 || abs( $current - $stored ) <= 0.0001 ) {
+			return null;
+		}
+
+		return $current / $stored;
+	}
+
+	/**
+	 * Rate the active currency switcher gives a product: its displayed price over its stored
+	 * price, read from a fresh copy so cart price changes don't count.
+	 *
+	 * @param \WC_Product $product Product.
+	 *
+	 * @return float 1.0 in the store currency or when no rate can be read.
+	 * @since 3.13.10
+	 */
+	public static function get_product_currency_rate( \WC_Product $product ) {
+		if ( ! self::is_foreign_currency() ) {
+			return 1.0;
+		}
+
+		$fresh = wc_get_product( $product->get_id() );
+		if ( ! $fresh ) {
+			return 1.0;
+		}
+
+		$stored    = (float) $fresh->get_price( 'edit' );
+		$displayed = (float) $fresh->get_price();
+
+		return $stored > 0 && $displayed > 0 ? $displayed / $stored : 1.0;
+	}
+
+	/**
+	 * Rate between the store currency and the shopper's currency, taken from the cart lines.
+	 *
+	 * Used to convert store-currency amounts the switcher never sees: the step's fixed discount
+	 * and the order bump's stored discount price.
+	 *
+	 * @return float 1.0 in the store currency or when no rate can be read.
+	 * @since 3.13.10
+	 */
+	public static function get_cart_currency_rate() {
+		if ( ! self::is_foreign_currency() || ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return 1.0;
+		}
+
+		$products = array();
+		foreach ( WC()->cart->get_cart() as $item ) {
+			if ( isset( $item['data'] ) && $item['data'] instanceof \WC_Product ) {
+				$products[] = $item['data'];
+			}
+		}
+
+		foreach ( $products as $product ) {
+			$entry = self::get_priced_line( $product );
+			if ( null !== $entry ) {
+				return $entry['rate'];
+			}
+		}
+
+		foreach ( $products as $product ) {
+			$rate = self::get_early_switcher_rate( $product );
+			$rate = null !== $rate ? $rate : self::get_product_currency_rate( $product );
+			if ( 1.0 !== $rate ) {
+				return $rate;
+			}
+		}
+
+		return 1.0;
+	}
+
+	/**
+	 * Show the order bump's stored discount price (a store-currency amount) in the shopper's currency.
+	 *
+	 * WOOCS converts it in its own compatibility class.
+	 *
+	 * @param float|string $price Discount price in the store currency.
+	 *
+	 * @return float|string
+	 * @since 3.13.10
+	 */
+	public static function convert_order_bump_display_price( $price ) {
+		if ( ! is_numeric( $price ) || class_exists( 'WOOCS' ) ) {
+			return $price;
+		}
+
+		$rate = self::get_cart_currency_rate();
+		return 1.0 === $rate ? $price : (float) $price * $rate;
 	}
 
 	/**
@@ -1460,6 +1788,11 @@ class Module extends Wpfnl_Frontend_Module
 	 */
 	public function wpfnl_next_button_ajax()
 	{
+		// Guests can call this: it fires wpfunnels/trigger_cta (CTA stats, automations).
+		if ( ! check_ajax_referer( 'wpfnl', 'security', false ) ) {
+			wp_send_json_error( array( 'message' => __( 'Invalid request.', 'wpfnl' ) ), 403 );
+		}
+
 
 		$step_id 	= sanitize_text_field($_POST['step_id']);
 		$funnel_id 	= get_post_meta($step_id, '_funnel_id', true);
@@ -1506,7 +1839,7 @@ class Module extends Wpfnl_Frontend_Module
 	 */
 	public function wpfnl_check_email_exists() {
 
-		if ( isset( $_POST['security'] ) && ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
 			wp_send_json_error(
 				array(
 					'success'          => false,
@@ -1718,48 +2051,134 @@ class Module extends Wpfnl_Frontend_Module
 		return number_format($custom_price, 2);
 	}
 
+	/**
+	 * Swap a checkout item to the variation the buyer picked.
+	 *
+	 * Fired by the attribute selects Pro renders for an imperfect variation
+	 * (one with "any" attributes) already in the cart. The request may only
+	 * change that item: the product and variation must match a cart item, the
+	 * picked attributes must resolve to a real variation of the same product,
+	 * and the quantity comes from the cart rather than the request.
+	 *
+	 * @since 2.0.0
+	 * @since 3.13.9 Verifies the nonce and limits the request to an item in the cart.
+	 */
 	public function wpfnl_update_variation(){
 
-		$variations 	= $_POST['variations'];
-		$product_id 	= $_POST['variations'][0]['product_id'];
-		$variation_id 	= $_POST['variations'][0]['variation_id'];
-		$quantity 		= $_POST['variations'][0]['quantity'];
+		if ( ! check_ajax_referer( 'wpfnl', 'security', false ) ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid request.', 'wpfnl' ) ], 403 );
+		}
 
-		$_product = wc_get_product($variation_id);
-		if( $_product ){
-			$attribute = $_product->get_attributes();
-			foreach ( $attribute as $key => $value) {
-				if( $value ){
-					$formatted_variation['attribute_'.$key] = $value;
-				}else{
-					foreach( $variations as $variation ){
-						if( $variation['attr'] == $key ){
-							$formatted_variation['attribute_'.$key] = $variation['value'];
-						}
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			wp_send_json_error( [ 'message' => __( 'Cart is not available.', 'wpfnl' ) ], 400 );
+		}
+
+		$variations = isset( $_POST['variations'] ) && is_array( $_POST['variations'] ) ? wp_unslash( $_POST['variations'] ) : []; //phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- each field is sanitized below.
+		$first      = isset( $variations[0] ) && is_array( $variations[0] ) ? $variations[0] : [];
+
+		$product_id   = isset( $first['product_id'] ) ? absint( $first['product_id'] ) : 0;
+		$variation_id = isset( $first['variation_id'] ) ? absint( $first['variation_id'] ) : 0;
+
+		if ( ! $product_id || ! $variation_id ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid product.', 'wpfnl' ) ], 400 );
+		}
+
+		// The request may only change a variation that is already in the cart.
+		$current_item_key = '';
+		$quantity         = 0;
+		foreach ( WC()->cart->get_cart() as $cart_item_key => $cart_item ) {
+			if ( absint( $cart_item['product_id'] ) === $product_id && absint( $cart_item['variation_id'] ) === $variation_id ) {
+				$current_item_key = $cart_item_key;
+				$quantity         = (int) $cart_item['quantity'];
+				break;
+			}
+		}
+
+		if ( ! $current_item_key || $quantity < 1 ) {
+			wp_send_json_error( [ 'message' => __( 'This product is not in your cart.', 'wpfnl' ) ], 400 );
+		}
+
+		$parent  = wc_get_product( $product_id );
+		$current = wc_get_product( $variation_id );
+
+		if ( ! $parent || ! $current || ! $parent->is_type( [ 'variable', 'variable-subscription' ] ) || $current->get_parent_id() !== $product_id ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid product.', 'wpfnl' ) ], 400 );
+		}
+
+		// Keep the attributes the variation fixes; take the buyer's pick only for the "any" ones,
+		// and only when it is one of the product's own options for that attribute.
+		//
+		// Pro's selects send lower-cased names ("dark blue", "yes please"), while the product holds
+		// slugs for global attributes ("dark-blue") and the exact text for custom ones ("Yes Please"),
+		// and WooCommerce only accepts those. So the pick is matched through sanitize_title() and the
+		// product's own value is stored. get_variation_attributes() also keys custom attributes by
+		// their display name ("Gift Wrap") where the variation uses the slug ("gift-wrap").
+		$options = [];
+		foreach ( $parent->get_variation_attributes() as $attribute_name => $attribute_options ) {
+			foreach ( (array) $attribute_options as $option ) {
+				$options[ sanitize_title( $attribute_name ) ][ sanitize_title( (string) $option ) ] = (string) $option;
+			}
+		}
+		$formatted_variation = [];
+		foreach ( $current->get_attributes() as $key => $value ) {
+			if ( $value ) {
+				$formatted_variation[ 'attribute_' . $key ] = $value;
+				continue;
+			}
+			foreach ( $variations as $variation ) {
+				if ( is_array( $variation ) && isset( $variation['attr'], $variation['value'] ) && (string) $variation['attr'] === (string) $key ) {
+					$picked = sanitize_title( wc_clean( $variation['value'] ) );
+					if ( '' === $picked || ! isset( $options[ $key ][ $picked ] ) ) {
+						wp_send_json_error( [ 'message' => __( 'Please choose a valid option.', 'wpfnl' ) ], 400 );
 					}
+					$formatted_variation[ 'attribute_' . $key ] = $options[ $key ][ $picked ];
 				}
 			}
 		}
 
+		$matched_id = absint( ( new \WC_Product_Data_Store_CPT() )->find_matching_product_variation( $parent, $formatted_variation ) );
+		$matched    = $matched_id ? wc_get_product( $matched_id ) : false;
 
-		$variation_id = (new \WC_Product_Data_Store_CPT())->find_matching_product_variation(
-			new \WC_Product($product_id),
-			$formatted_variation
-		);
+		if ( ! $matched || $matched->get_parent_id() !== $product_id || ! $matched->is_purchasable() ) {
+			wp_send_json_error( [ 'message' => __( 'Please choose a valid option.', 'wpfnl' ) ], 400 );
+		}
+
+		$price = get_post_meta( $matched_id, '_price', true );
+		if ( '' === $price || null === $price ) {
+			$price = get_post_meta( $matched_id, '_regular_price', true );
+		}
+
+		if ( '' === $price || null === $price || ! is_numeric( $price ) ) {
+			wp_send_json_error( [ 'message' => __( 'This option has no price.', 'wpfnl' ) ], 400 );
+		}
+
+		$cart_item_data = [
+			'custom_price' 	=> $price,
+			'product_type'  => 'single-variation'
+		];
+
+		// Add the new item before removing the old one, so a rejected add leaves the cart as it was.
+		$new_key = WC()->cart->find_product_in_cart( WC()->cart->generate_cart_id( $product_id, $matched_id, $formatted_variation, $cart_item_data ) );
+		if ( ! $new_key ) {
+			$new_key = WC()->cart->add_to_cart( $product_id, $quantity, $matched_id, $formatted_variation, $cart_item_data );
+		}
+
+		if ( ! $new_key ) {
+			wp_send_json_error( [ 'message' => __( 'This option could not be added to your cart.', 'wpfnl' ) ], 400 );
+		}
 
 		foreach ( WC()->cart->get_cart() as $cart_item_key => $cart_item ) {
+			if ( $cart_item_key === $new_key ) {
+				continue;
+			}
 			if( !isset($cart_item['product_type'])|| (isset($cart_item['product_type']) && 'single-variation' === $cart_item['product_type']) ){
-				if ($cart_item['product_id'] == $product_id) {
+				if ( absint( $cart_item['product_id'] ) === $product_id ) {
 					WC()->cart->remove_cart_item($cart_item_key);
 				}
 			}
 		}
-		$cart_item_data = [
-			'custom_price' 	=> get_post_meta($variation_id, '_price', true) ? get_post_meta($variation_id, '_price', true) : get_post_meta($variation_id, '_regular_price', true),
-			'product_type'  => 'single-variation'
-		];
 
-		WC()->cart->add_to_cart( $product_id, $quantity, $variation_id, $formatted_variation, $cart_item_data);
+		wp_send_json_success();
 	}
 
 
@@ -1774,6 +2193,10 @@ class Module extends Wpfnl_Frontend_Module
 	 */
 	public function wpfnl_get_course_details()
 	{
+		if ( ! check_ajax_referer( 'wpfnl', 'security', false ) ) {
+			wp_send_json_error( array( 'message' => __( 'Invalid request.', 'wpfnl' ) ), 403 );
+		}
+
 		// This LearnDash helper ships with the LMS add-on, not with the free
 		// plugin. The handler is hooked unconditionally, so without that guard an
 		// unauthenticated request fatals (500) and floods the error log. Bail
@@ -1969,12 +2392,41 @@ class Module extends Wpfnl_Frontend_Module
 
 	public function wpfnl_checkout_cart()
 	{
+		if ( ! check_ajax_referer( 'wpfnl', 'security', false ) ) {
+			wp_send_json_error( [ 'message' => __( 'Invalid request.', 'wpfnl' ) ], 403 );
+		}
+
+		if ( ! function_exists( 'WC' ) || ! WC()->cart || empty( $_POST['post_data'] ) ) {
+			wp_die();
+		}
+
 		$values = [];
-		parse_str(sanitize_text_field($_POST['post_data']), $values);
-		$cart = $values['cart'];
-		foreach ($cart as $cart_key => $cart_value) {
-			WC()->cart->set_quantity($cart_key, $cart_value['qty'], false);
+		wp_parse_str( wp_unslash( $_POST['post_data'] ), $values ); //phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- keys are matched against the cart and quantities normalised below.
+		$cart = isset( $values['cart'] ) && is_array( $values['cart'] ) ? $values['cart'] : [];
+
+		$updated = false;
+		foreach ( $cart as $cart_key => $cart_value ) {
+			$cart_key  = sanitize_text_field( (string) $cart_key );
+			$cart_item = WC()->cart->get_cart_item( $cart_key );
+
+			// Only lines already in the cart, with a whole quantity, as the cart page allows.
+			if ( ! $cart_item || ! is_array( $cart_value ) || ! isset( $cart_value['qty'] ) || ! is_numeric( $cart_value['qty'] ) ) {
+				continue;
+			}
+
+			$quantity = wc_stock_amount( wc_clean( $cart_value['qty'] ) );
+			if ( $quantity < 0 || ! apply_filters( 'woocommerce_update_cart_validation', true, $cart_key, $cart_item, $quantity ) ) {
+				continue;
+			}
+
+			WC()->cart->set_quantity( $cart_key, $quantity, false );
+			$updated = true;
+		}
+
+		if ( $updated ) {
 			WC()->cart->calculate_totals();
+		}
+		if ( function_exists( 'woocommerce_cart_totals' ) ) {
 			woocommerce_cart_totals();
 		}
 		wp_die();
@@ -2781,7 +3233,7 @@ class Module extends Wpfnl_Frontend_Module
 	 * @return void
 	 */
 	public function wpfnl_apply_checkout_coupon() {
-		if ( isset( $_POST['security'] ) && ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
 			wp_send_json_error( array( 'messages' => '<ul class="woocommerce-error" role="alert"><li>' . esc_html__( 'Invalid request.', 'wpfnl' ) . '</li></ul>' ) );
 		}
 
@@ -2815,7 +3267,7 @@ class Module extends Wpfnl_Frontend_Module
 	 * @return void
 	 */
 	public function wpfnl_remove_checkout_coupon() {
-		if ( isset( $_POST['security'] ) && ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
+		if ( ! isset( $_POST['security'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['security'] ) ), 'wpfnl' ) ) {
 			wp_send_json_error( array( 'messages' => '<ul class="woocommerce-error" role="alert"><li>' . esc_html__( 'Invalid request.', 'wpfnl' ) . '</li></ul>' ) );
 		}
 
@@ -3017,6 +3469,12 @@ class Module extends Wpfnl_Frontend_Module
 			return;
 		}
 
+		// The step id is a form value; its discount only applies on the checkout
+		// page this session actually loaded.
+		if ( ! Wpfnl_functions::is_checkout_step_of_session( $step_id ) ) {
+			return;
+		}
+
 		$funnel_id = Wpfnl_functions::get_funnel_id_from_step( $step_id );
 
 		if( !$funnel_id ){
@@ -3048,8 +3506,17 @@ class Module extends Wpfnl_Frontend_Module
 			}
 
 			$helper = CheckoutHelper::getInstance();
-			$total = $helper->get_custom_subtotal();
-			$discount_amount = $discount_instance->get_discount_amount( $discount['discountOptions'], $discount['mutedDiscountValue'], $total );
+			// Only the step's own products are discounted, never others added to the cart.
+			$total = $helper->get_step_products_subtotal( $step_id, $funnel_id );
+			if ( (float) $total <= 0 ) {
+				return;
+			}
+			$discount_value = $discount['mutedDiscountValue'];
+			if ( 'discount-price' === $discount['discountOptions'] && is_numeric( $discount_value ) ) {
+				// A fixed amount is in the store currency; the subtotal is in the shopper's currency.
+				$discount_value = (float) $discount_value * self::get_cart_currency_rate();
+			}
+			$discount_amount = $discount_instance->get_discount_amount( $discount['discountOptions'], $discount_value, $total );
 			$discount_amount = filter_var($discount_amount, FILTER_SANITIZE_NUMBER_FLOAT, FILTER_FLAG_ALLOW_FRACTION);
 			$discount_amount = apply_filters('wpfunnels/checkout_discount_amount', $discount_amount);
 			$discount_amount = floatval($discount_amount);

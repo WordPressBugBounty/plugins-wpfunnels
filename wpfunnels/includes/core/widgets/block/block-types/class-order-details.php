@@ -133,7 +133,7 @@ class OrderDetails extends AbstractDynamicBlock {
 
 			$output = sprintf('<div class="%1$s" style="%2$s">', esc_attr($this->get_classes($attributes)), esc_attr($this->get_styles($attributes)));
 			$output .= '<div class="wpfnl-block-order-details__wrapper">';
-			$output .= do_shortcode('[wpfunnels_order_details]');
+			$output .= \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode('[wpfunnels_order_details]') );
 			$output .= '</div>';
 			$output .= '</div>';
 			return $output;
@@ -220,6 +220,14 @@ class OrderDetails extends AbstractDynamicBlock {
 	 * @since 2.0.3
 	 */
     public function show_order_details_markup() {
+
+		if ( ! check_ajax_referer( 'wp_rest', 'nonce', false ) ) {
+			wp_send_json_error( __( 'Invalid request.', 'wpfnl' ), 403 );
+		}
+
+		if ( ! current_user_can( 'edit_post', isset( $_POST['post_id'] ) ? absint( $_POST['post_id'] ) : 0 ) ) {
+			wp_send_json_error( __( 'You are not allowed to do this.', 'wpfnl' ), 403 );
+		}
 
 		add_filter('wpfunnels/show_dummy_order_details', function () {
 			return true;

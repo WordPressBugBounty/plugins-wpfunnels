@@ -354,8 +354,17 @@ class Wpfnl_Public
 
 	public function init_wp_actions()
 	{
-		$is_ajax = wp_doing_ajax() || isset( $_GET['wc-ajax'] );
-		if ( Wpfnl_functions::is_funnel_step_page('') || $is_ajax ) {
+		$is_ajax        = wp_doing_ajax() || isset( $_GET['wc-ajax'] );
+		$is_funnel_step = Wpfnl_functions::is_funnel_step_page('');
+
+		// On wc-ajax requests (update_order_review, checkout, add_to_cart, cart fragments...) act only when
+		// the request posts a funnel checkout step. Otherwise WPFunnels' templates would replace the
+		// templates of a normal WooCommerce checkout (and the theme's overrides) after the first refresh.
+		if ( $is_ajax ) {
+			$is_funnel_step = $this->is_funnel_checkout_ajax_request();
+		}
+
+		if ( $is_funnel_step ) {
 			/**
 			 * Enqueue public styles
 			 */
@@ -368,6 +377,38 @@ class Wpfnl_Public
 
 			add_filter('woocommerce_locate_template', array($this, 'wpfunnels_woocommerce_locate_template'), 20, 3);
 		}
+	}
+
+
+	/**
+	 * Check if an AJAX request was sent from a funnel checkout step.
+	 *
+	 * A funnel checkout posts its step id (`_wpfunnels_checkout_id`, `wpfnl_step_id` or `step_id`,
+	 * directly or inside `post_data`). Requests from a normal WooCommerce checkout, the cart or
+	 * shop pages post none of these.
+	 *
+	 * @return bool
+	 *
+	 * @since 3.13.8
+	 */
+	private function is_funnel_checkout_ajax_request() {
+		$step_id = Wpfnl_functions::get_checkout_id_from_post();
+
+		// get_checkout_id_from_post() skips upsell/downsell steps on purpose. The payment form in an
+		// offer page's modal posts its own step id as `wpfnl_step_id` and still uses WPFunnels' templates.
+		if ( ! $step_id ) {
+			$posted = array();
+			if ( ! empty( $_POST['post_data'] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
+				wp_parse_str( wp_unslash( $_POST['post_data'] ), $posted ); //phpcs:ignore WordPress.Security.NonceVerification.Missing,WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+			}
+			if ( ! empty( $_POST['wpfnl_step_id'] ) ) { //phpcs:ignore WordPress.Security.NonceVerification.Missing
+				$step_id = absint( wp_unslash( $_POST['wpfnl_step_id'] ) ); //phpcs:ignore WordPress.Security.NonceVerification.Missing
+			} elseif ( ! empty( $posted['wpfnl_step_id'] ) ) {
+				$step_id = absint( $posted['wpfnl_step_id'] );
+			}
+		}
+
+		return $step_id && WPFNL_STEPS_POST_TYPE === get_post_type( $step_id );
 	}
 
 
@@ -828,7 +869,7 @@ class Wpfnl_Public
 
 			if (isset($next_node['step_type']) && 'thankyou' === $next_node['step_type']) {
 				if( Wpfnl_functions::is_global_thank_you_page_enabled() ){
-					return home_url() . '/checkout/order-received/' . $order_id . '/?key=' . $order_key;
+					return Wpfnl_functions::get_default_order_received_url( $order_id, $order_key );
 				}
 				$custom_url = Wpfnl_functions::custom_url_for_thankyou_page($next_node['step_id']);
 				if ($custom_url) {

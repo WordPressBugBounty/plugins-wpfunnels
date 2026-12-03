@@ -151,7 +151,7 @@ trait RenderCallbackTrait {
 
 		$classes = implode( ' ', array_filter( [ 'wpfnl-checkout', $checkout_layout, $floating_label, $summary_class, $scope_class ] ) );
 		$html    = '<div class="' . esc_attr( $classes ) . '">'
-			. do_shortcode( '[woocommerce_checkout]' )
+			. \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode( '[woocommerce_checkout]' ) )
 			. '</div>';
 
 		remove_filter( 'woocommerce_locate_template', $locate_filter, 20 );

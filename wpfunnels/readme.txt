@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.1
 Requires PHP: 7.4
-Stable tag: 3.13.9
+Stable tag: 3.13.10
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -576,6 +576,39 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.10 (2026-12-02) =
+- Improved: The checkout fields editor now explains why a field change could not be applied.
+- Fixed: Funnel checkout discounts now apply only to eligible products and the checkout step the customer is on.
+- Fixed: Upsell and downsell payments made with WooPayments and Mollie are now verified before the offer is accepted.
+- Fixed: Checkout validation can no longer be bypassed through offer payment requests.
+- Fixed: Order details previews are now restricted to authorized funnel and order managers.
+- Fixed: Checkout field values can no longer execute shortcodes.
+- Fixed: Added stronger security validation to guest checkout actions and customer-submitted data.
+- Fixed: Orders are now linked to a funnel only when they come from the matching checkout session.
+- Fixed: PayPal upsell and downsell payments now verify order ownership.
+- Fixed: Funnel checkout now correctly uses the customer's selected currency with CURCY, Price Based on Country and other currency switcher plugins. Discounts and order bump prices are also converted correctly.
+- Fixed: Funnel products with filter-based pricing no longer become free after the checkout refreshes.
+- Fixed: Product selection with the "Select One" option now charges only for the selected product. Variable product selection also works correctly.
+- Fixed: Variable products no longer fail to add to the funnel checkout or select disabled and out-of-stock variations.
+- Fixed: Checkout no longer replaces a customer's shipping address with their billing address when they enter different addresses.
+- Fixed: Billing-only checkout fields, including PO reference fields, are now available when using the "Use same address for billing" option.
+- Fixed: Next and Previous navigation now works correctly in classic multistep and two-step funnel checkout layouts.
+- Fixed: Account creation now works correctly when the "Create an account?" checkbox is toggled.
+- Fixed: The "Create an account?" option no longer appears twice in modern checkout layouts.
+- Fixed: Upsell payments now support cards requiring additional authentication, including 3D Secure (3DS).
+- Fixed: Upsell and downsell payments no longer fail when a linked WooCommerce Chained Products item has been deleted.
+- Fixed: PayPal upsell and downsell payment endpoints no longer return server errors.
+- Fixed: Payment gateway hooks no longer execute twice when WPFunnels Pro is active.
+- Fixed: Resolved a fatal error when updating Stripe refund fees with WooCommerce Stripe 10 and above.
+- Fixed: Facebook Pixel no longer triggers "fbq is not defined" errors on upsell and downsell pages when Pixel tracking is not loaded.
+- Fixed: Store Checkout now falls back to the default WooCommerce checkout when the configured page builder is inactive.
+- Fixed: Draft Store Checkout pages no longer replace the live store checkout.
+- Fixed: Duplicated, cloned or imported funnel checkout pages no longer interfere with WooCommerce checkout page URLs.
+- Fixed: Global thank you page redirects now work with translated and custom checkout URLs, renamed endpoints and plain permalinks.
+- Fixed: The WordPress main query is now correctly restored after checkout rendering, so footer scripts and tracking integrations work as expected.
+- Fixed: The store checkout now keeps the correct Twenty Twenty-Two and Twenty Twenty-Three theme layouts.
+- Fixed: Funnel checkout now works correctly with JavaScript optimization and caching plugins, including WP Rocket, LiteSpeed Cache, Autoptimize, SiteGround Optimizer and Perfmatters.
+
 = 3.13.9 (2026-11-25) =
 * Security:  Improved access control and data privacy across dashboard and checkout functionality.
 * Fix: Resolved a fatal error affecting course details requests when the LMS add-on was inactive, particularly for logged-out visitors.

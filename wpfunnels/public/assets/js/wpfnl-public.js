@@ -58,6 +58,7 @@
                     url: ajaxurl,
                     data: {
                         action: 'wpfnl_next_button_ajax',
+                        security: window.wpfnl_obj.ajax_nonce,
                         step_id: step_id,
                         url: window.location.href,
                         products: products,
@@ -217,12 +218,12 @@
             // Handle different input types
             if (fieldType === 'checkbox') {
 
-                // Check if data-step attribute exists
+                // Mirror the state into the markup, but never touch the value: an unticked
+                // box is simply not posted. Blanking the value (as this used to) stuck after a
+                // re-tick, so "Create an account?" and "Use same address" posted ''.
                 var dataStep = $(this).data('step');
                 if (typeof dataStep === 'undefined') {
-                    newValue = $(this).is(':checked') ? $(this).val() : '';
-                    $(this).val(newValue);
-                    $(this).attr('value', newValue);
+                    $(this).attr('checked', this.checked ? 'checked' : null);
                 }
             } else if (fieldType === 'radio') {
                 newValue = $('input[name="' + $(this).attr('name') + '"]:checked').val();
@@ -443,21 +444,14 @@
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout-form-wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-button-wrapper',
                 ).hide()
 
-                checkoutFieldValidation(billingStepSelector)
-
-                $(billingStepSelector).find('.validate-required').each(function () {
-                    if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                        isValidate = false
-                    }
-                })
+                if (hasInvalidVisibleRows(billingStepSelector)) {
+                    isValidate = false
+                }
 
                 if (isValidate == false) {
                     return false
                 }
             } else if ('order-review' == targetID) {
-                var is_enabled_dirrerent_address = $('input[name="ship_to_different_address"]').is(
-                    ':checked',
-                )
 
                 $(
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout.wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-content',
@@ -474,43 +468,12 @@
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout-form-wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-button-wrapper',
                 ).show()
 
-                //------start two step checkout billing field validation-----
-                if ($(this).hasClass('two-step')) {
-                    checkoutFieldValidation(billingStepSelector)
-
-                    $(billingStepSelector).find('.validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-                }
-                //------end two step checkout billing field validation-----
-
-                //----shipping validation---
-                if (is_enabled_dirrerent_address == true) {
-                    checkoutFieldValidation('#wpfnl_checkout_shipping')
-
-                    $('#wpfnl_checkout_shipping .validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-
-                    if (isValidate == false) {
-                        return false
-                    }
-                } else {
-                    checkoutFieldValidation('.woocommerce-additional-fields')
-
-                    $('.woocommerce-additional-fields .validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-
-                    if (isValidate == false) {
-                        return false
-                    }
+                // Check everything the buyer can see on the step being left, in both layouts:
+                // contact, billing, shipping address and additional fields. The multistep layout
+                // used to skip billing and shipping here. Hidden steps and rows (e.g. billing under
+                // "Use same address") drop out on their own.
+                if (hasInvalidVisibleRows(billingStepSelector + ', #wpfnl_checkout_shipping, .woocommerce-additional-fields')) {
+                    return false
                 }
             }
 
@@ -650,21 +613,14 @@
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout-form-wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-button-wrapper',
                 ).hide()
 
-                checkoutFieldValidation(billingStepSelector)
-
-                $(billingStepSelector).find('.validate-required').each(function () {
-                    if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                        isValidate = false
-                    }
-                })
+                if (hasInvalidVisibleRows(billingStepSelector)) {
+                    isValidate = false
+                }
 
                 if (isValidate == false) {
                     return false
                 }
             } else if ('order-review' == targetID) {
-                var is_enabled_dirrerent_address = $('input[name="ship_to_different_address"]').is(
-                    ':checked',
-                )
 
                 $(
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout.wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-content',
@@ -681,42 +637,12 @@
                     '.theme-woostify.checkout-layout-2 .wpfnl-checkout-form-wpfnl-multistep .multi-step-checkout-wrapper .multi-step-checkout-button-wrapper',
                 ).show()
 
-                //------start two step checkout billing field validation-----
-                if ($(this).hasClass('two-step')) {
-                    checkoutFieldValidation(billingStepSelector)
-
-                    $(billingStepSelector).find('.validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-                }
-                //------end two step checkout billing field validation-----
-
-                if (is_enabled_dirrerent_address == true) {
-                    checkoutFieldValidation('#wpfnl_checkout_shipping')
-
-                    $('#wpfnl_checkout_shipping .validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-
-                    if (isValidate == false) {
-                        return false
-                    }
-                } else {
-                    checkoutFieldValidation('.woocommerce-additional-fields')
-
-                    $('.woocommerce-additional-fields .validate-required').each(function () {
-                        if ($(this).hasClass('woocommerce-invalid-required-field')) {
-                            isValidate = false
-                        }
-                    })
-
-                    if (isValidate == false) {
-                        return false
-                    }
+                // Check everything the buyer can see on the step being left, in both layouts:
+                // contact, billing, shipping address and additional fields. The multistep layout
+                // used to skip billing and shipping here. Hidden steps and rows (e.g. billing under
+                // "Use same address") drop out on their own.
+                if (hasInvalidVisibleRows(billingStepSelector + ', #wpfnl_checkout_shipping, .woocommerce-additional-fields')) {
+                    return false
                 }
             }
 
@@ -799,133 +725,177 @@
             }
         }
 
-        function checkoutFieldValidation(step) {
-            ensureCheckoutValidationStyles()
+        /**
+         * Whether the step shows the inline "{field} is required" messages
+         * (Optimizations > Field Validation).
+         */
+        function isFieldMessageEnabled() {
+            return !!(window.wpfnl_obj && window.wpfnl_obj.field_validation_enabled === 'yes')
+        }
 
-            let msgEnabled = window.wpfnl_obj && window.wpfnl_obj.field_validation_enabled === 'yes';
-            let msgTemplate = (window.wpfnl_obj && window.wpfnl_obj.field_validation_message) ? window.wpfnl_obj.field_validation_message : '{field} is required';
-
-            function appendFieldMessage($element, message) {
-                $element.parent().find('.field-required').remove()
-                if (msgEnabled) {
-                    $element.parent().append('<span class="field-required">' + message + '</span>')
+        /**
+         * The controls a buyer actually fills in a required row. Hidden inputs
+         * (helpers added by date, file and phone field plugins), search boxes
+         * of dropdown widgets (phone country list, select2), buttons and
+         * disabled controls are not validated: they are not the field's value,
+         * and WooCommerce still validates the posted value on the server.
+         */
+        function getRequiredRowControls($row) {
+            return $row.find('input, select, textarea').filter(function () {
+                var type = (this.type || '').toLowerCase()
+                if (this.disabled) {
+                    return false
                 }
-            }
-
-            function getErrorMessage($element) {
-                if (!msgEnabled) return 'Field required';
-                let $label = $element.closest('.form-row').find('label').clone();
-                $label.find('*').remove();
-                let fieldName = $.trim($label.text()).replace(/\*+$/, '').trim();
-                return msgTemplate.replace('{field}', fieldName);
-            }
-
-            $(step).find('.validate-required input').each(function () {
-                var fieldValue = $(this).val()
-                if (!fieldValue) {
-                    var errorMsg = getErrorMessage($(this));
-                    if (!maybeNeedAccount) {
-                        if (
-                            'account_username' === $(this).attr('name') ||
-                            'account_password' === $(this).attr('name')
-                        ) {
-                            appendFieldMessage($(this), '')
-                            updateCheckoutFieldState($(this), false)
-                            return true
-                        } else {
-                            appendFieldMessage($(this), errorMsg)
-                            updateCheckoutFieldState($(this), true)
-                        }
-                    } else {
-                        appendFieldMessage($(this), errorMsg)
-                        updateCheckoutFieldState($(this), true)
-                    }
-                } else if (fieldValue) {
-                    appendFieldMessage($(this), '')
-                    updateCheckoutFieldState($(this), false)
-                }
-            })
-
-            $(step).find('.validate-required select').each(function () {
-                var fieldValue = $(this).children('option:selected').val()
-                if (!fieldValue) {
-                    var errorMsg = getErrorMessage($(this));
-                    appendFieldMessage($(this), errorMsg)
-                    updateCheckoutFieldState($(this), true)
-                } else if (fieldValue) {
-                    appendFieldMessage($(this), '')
-                    updateCheckoutFieldState($(this), false)
-                }
-            })
-
-            $(step).find('.validate-required input[type="checkbox"]').each(function () {
-                var fieldValue = $(this).is(':checked')
-                if (!fieldValue) {
-                    var errorMsg = getErrorMessage($(this));
-                    appendFieldMessage($(this), errorMsg)
-                    updateCheckoutFieldState($(this), true)
-                } else if (fieldValue) {
-                    appendFieldMessage($(this), '')
-                    updateCheckoutFieldState($(this), false)
-                }
+                return -1 === ['hidden', 'search', 'submit', 'button', 'reset', 'image'].indexOf(type)
             })
         }
 
-        $('form.checkout').on('checkout_place_order', function () {
-            var isValidate = true;
-            checkoutFieldValidation('form.checkout');
-
-            $('form.checkout .validate-required').each(function () {
-                if ($(this).hasClass('woocommerce-invalid-required-field') && $(this).is(':visible')) {
-                    isValidate = false;
-                    $(this).removeClass('woocommerce-validated').addClass('woocommerce-invalid woocommerce-invalid-required-field');
-                }
-            });
-
-            if (!isValidate) {
-                var $firstErrorField = $('.field-required:visible').first();
-                var $firstInvalidRow = $('form.checkout .validate-required.woocommerce-invalid-required-field:visible').first();
-                var scrollTarget = $firstErrorField.length ? $firstErrorField.offset().top : $firstInvalidRow.offset().top;
-
-                if (scrollTarget) {
-                    $('html, body').animate({
-                        scrollTop: scrollTarget - 100
-                    }, 800);
-                }
-
-                return false;
+        /**
+         * A required row is filled when one of its controls has a value: a
+         * checked box or radio, a chosen option, or non-blank text. Rows with
+         * no control a buyer can fill are left to WooCommerce.
+         */
+        function isRequiredRowFilled($controls) {
+            if (!$controls.length) {
+                return true
             }
+
+            var $checkables = $controls.filter('[type="checkbox"], [type="radio"]')
+            var $others = $controls.not($checkables)
+
+            if (!$others.length) {
+                return $checkables.filter(':checked').length > 0
+            }
+
+            var filled = false
+            $others.each(function () {
+                var value = $(this).val()
+                if (Array.isArray(value) ? value.length > 0 : '' !== $.trim(value || '')) {
+                    filled = true
+                    return false
+                }
+            })
+            return filled
+        }
+
+        function isSkippedAccountRow($controls) {
+            var name = $controls.first().attr('name')
+            return !maybeNeedAccount && ('account_username' === name || 'account_password' === name)
+        }
+
+        function getRequiredFieldMessage($row) {
+            var msgTemplate = (window.wpfnl_obj && window.wpfnl_obj.field_validation_message) || '{field} is required'
+            var $label = $row.find('label').first().clone()
+            $label.find('*').remove()
+            var fieldName = $.trim($label.text()).replace(/\*+$/, '').trim()
+            if (!fieldName) {
+                fieldName = $.trim(getRequiredRowControls($row).first().attr('placeholder') || '') || 'This field'
+            }
+            return msgTemplate.replace('{field}', fieldName)
+        }
+
+        function setRequiredFieldMessage($control, message) {
+            var $parent = $control.parent()
+            $parent.find('.field-required').remove()
+            if (message && isFieldMessageEnabled()) {
+                $('<span class="field-required"></span>').text(message).appendTo($parent)
+            }
+        }
+
+        /**
+         * Validates every required row inside `step` and returns the rows that
+         * are still empty. One row is one field, whatever helper inputs a field
+         * plugin adds to it.
+         */
+        /**
+         * Whether a checkout step has a required row the buyer can see and has not filled.
+         *
+         * Rows hidden from the buyer (e.g. billing fields under "Use same address for billing",
+         * or a conditional field) can't be filled, so they must not stop the step - WooCommerce
+         * still validates the posted data on submit.
+         */
+        function hasInvalidVisibleRows(step) {
+            return checkoutFieldValidation(step).filter(':visible').length > 0
+        }
+
+        function checkoutFieldValidation(step) {
+            ensureCheckoutValidationStyles()
+
+            var invalidRows = []
+
+            $(step).find('.validate-required').each(function () {
+                var $row = $(this)
+                var $controls = getRequiredRowControls($row)
+
+                if (!$controls.length) {
+                    // Nothing a buyer can fill (e.g. the state field became a
+                    // hidden input): drop any flag left from an earlier check.
+                    $row.find('.field-required').remove()
+                    $row.removeClass('required-field-appended woocommerce-invalid woocommerce-invalid-required-field wpfnl-js-invalid')
+                    return
+                }
+
+                if (isSkippedAccountRow($controls) || isRequiredRowFilled($controls)) {
+                    $row.find('.field-required').remove()
+                    updateCheckoutFieldState($controls.first(), false)
+                    return
+                }
+
+                setRequiredFieldMessage($controls.first(), getRequiredFieldMessage($row))
+                updateCheckoutFieldState($controls.first(), true)
+                invalidRows.push(this)
+            })
+
+            return $(invalidRows)
+        }
+
+        $('form.checkout').on('checkout_place_order', function () {
+            var $invalidRows = checkoutFieldValidation('form.checkout').filter(':visible')
+
+            if (!$invalidRows.length) {
+                return
+            }
+
+            // Without inline messages, a blocked submit would tell the buyer
+            // nothing. Let WooCommerce validate on the server instead: it
+            // answers with a notice that names every missing field.
+            if (!isFieldMessageEnabled()) {
+                return
+            }
+
+            var $firstErrorField = $invalidRows.find('.field-required:visible').first()
+            var $scrollTo = $firstErrorField.length ? $firstErrorField : $invalidRows.first()
+            var scrollTarget = $scrollTo.offset() ? $scrollTo.offset().top : 0
+
+            if (scrollTarget) {
+                $('html, body').animate({
+                    scrollTop: scrollTarget - 100
+                }, 800);
+            }
+
+            return false;
         });
 
-        $(document).on('input change focusout', 'form.checkout .validate-required input, form.checkout .validate-required select, form.checkout .validate-required textarea', function(e) {
+        $(document).on('input change focusout', 'form.checkout .validate-required input:not([type="hidden"]):not([type="search"]), form.checkout .validate-required select, form.checkout .validate-required textarea', function(e) {
             ensureCheckoutValidationStyles();
-            var msgEnabled = window.wpfnl_obj && window.wpfnl_obj.field_validation_enabled === 'yes';
+            var $row = $(this).closest('.validate-required');
+            var $controls = getRequiredRowControls($row);
+
+            if (!$controls.length || isSkippedAccountRow($controls)) {
+                return;
+            }
+
+            if (isRequiredRowFilled($controls)) {
+                $row.find('.field-required').remove();
+                updateCheckoutFieldState($controls.first(), false);
+                return;
+            }
+
             var isCheckable = $(this).is('[type="checkbox"], [type="radio"]');
-            var val = isCheckable ? $(this).is(':checked') : $.trim($(this).val());
-
-            if(val) {
-                $(this).parent().find('.field-required').remove();
-                updateCheckoutFieldState($(this), false);
-            } else if (e.type === 'focusout' || (isCheckable && e.type === 'change')) {
-                // Ignore account_password and account_username if maybeNeedAccount is false
-                if (!maybeNeedAccount && ('account_username' === $(this).attr('name') || 'account_password' === $(this).attr('name'))) {
-                    return;
-                }
-
-                let msgTemplate = (window.wpfnl_obj && window.wpfnl_obj.field_validation_message) || '{field} is required';
-                let $label = $(this).parents('.form-row').find('label').clone();
-                $label.find('*').remove();
-                let fieldName = $.trim($label.text()).replace(/\*+$/, '').trim();
-                let errorMsg = msgTemplate.replace('{field}', fieldName);
-
-                $(this).parent().find('.field-required').remove();
-                if (msgEnabled) {
-                    $(this).parent().append('<span class="field-required">' + errorMsg + '</span>');
-                }
-
-                var $row = $(this).parents('.form-row');
+            if (e.type === 'focusout' || (isCheckable && e.type === 'change')) {
+                setRequiredFieldMessage($controls.first(), getRequiredFieldMessage($row));
                 setTimeout(function() {
-                    updateCheckoutFieldState($row.find('input, select, textarea').first(), true);
+                    updateCheckoutFieldState($controls.first(), true);
                 }, 10);
             }
         });
@@ -1079,6 +1049,7 @@
                 url: ajaxurl,
                 data: {
                     action: 'wpfnl_update_variation',
+                    security: window.wpfnl_obj.ajax_nonce,
                     variations: variations,
                 },
                 success: function (response) {
@@ -2114,6 +2085,18 @@
                 }
             }
 
+            // "Create an account?" only lives in this section on the modern layouts, so when
+            // the email can't be checked, offer it rather than leave the guest without it.
+            function showCreateAccountFallback() {
+                if (state.clickedLogin || !$createAccountSection.length || !$createAccountSection.is('[hidden]')) {
+                    return
+                }
+                if (($passwordSection.length && $passwordSection.is(':visible'))) {
+                    return
+                }
+                $createAccountSection.removeAttr('hidden').stop(true, true).slideDown(220)
+            }
+
             function checkEmailExistence() {
                 if (!$email.length || state.clickedLogin) {
                     return
@@ -2159,6 +2142,7 @@
                             if (email === state.checkedEmail) {
                                 state.checkedEmail = ''
                             }
+                            showCreateAccountFallback()
                             return
                         }
                         // An answer for an email the visitor has since changed is stale.
@@ -2174,6 +2158,7 @@
                         if (email === state.checkedEmail) {
                             state.checkedEmail = ''
                         }
+                        showCreateAccountFallback()
                     },
                 })
             }
@@ -2381,15 +2366,16 @@
 			if ($chk.length && $chk.is(':checked')) {
 				$('.wpfnl-billing-fields').hide();
 
-				var fields = ['first_name', 'last_name', 'company', 'country', 'address_1', 'address_2', 'city', 'state', 'postcode', 'phone'];
-				$.each(fields, function(i, field) {
-					var $shipField = $('#shipping_' + field);
-					if ($shipField.length) {
-						var val = $shipField.val();
-						var $billField = $('#billing_' + field);
-						if ($billField.length && $billField.val() !== val) {
-							$billField.val(val).trigger('change');
-						}
+				// Copy every shipping field that has a billing twin, extra fields included
+				// (Pro field editor, field-editor plugins), not just the core address fields.
+				$('form.checkout [id^="shipping_"]').filter('input, select, textarea').each(function() {
+					var $shipField = $(this);
+					if ($shipField.is('[type="checkbox"], [type="radio"], [type="hidden"]')) {
+						return;
+					}
+					var $billField = $('#billing_' + this.id.substring('shipping_'.length));
+					if ($billField.length && $billField.val() !== $shipField.val()) {
+						$billField.val($shipField.val()).trigger('change');
 					}
 				});
 			} else if ($chk.length) {
@@ -2466,17 +2452,9 @@
 				var $row = $(this);
 				if (!$row.is(':visible')) return; // skip hidden rows
 
-				var $select    = $row.find('select').first();
-				var $checkbox  = $row.find('input[type="checkbox"]').first();
-				var $textInput = $row.find('input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]), textarea').first();
-
-				if ($select.length) {
-					if (!$select.val()) isValid = false;
-				} else if ($checkbox.length) {
-					if (!$checkbox.is(':checked')) isValid = false;
-				} else if ($textInput.length) {
-					if (!$.trim($textInput.val())) isValid = false;
-				}
+				// Same row rule as checkoutFieldValidation(): hidden helpers and
+				// dropdown search boxes (phone country list) are not the value.
+				if (!isRequiredRowFilled(getRequiredRowControls($row))) isValid = false;
 			});
 			return isValid;
 		}

@@ -302,6 +302,11 @@ class Wpfnl_Public_Wc extends Wpfnl_Public_Funnel_Type
 			$original_unit_price = floatval($ob_cart_item_data['wpfnl_ob_original_price']);
 			$quantity_int = intval($quantity);
 			
+			// Both are store-currency amounts; show them in the shopper's currency.
+			$currency_rate = class_exists( '\WPFunnels\Modules\Frontend\Checkout\Module' ) ? \WPFunnels\Modules\Frontend\Checkout\Module::get_cart_currency_rate() : 1.0;
+			$unit_price          *= $currency_rate;
+			$original_unit_price *= $currency_rate;
+
 			$total_price = $unit_price * $quantity_int;
 			$original_total_price = $original_unit_price * $quantity_int;
 			

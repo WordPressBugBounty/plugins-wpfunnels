@@ -139,6 +139,12 @@ class Wcml {
 		// Instantiate the CheckoutModuleHelper
 		$helper = CheckoutHelper::getInstance();
 
+		// Link the order to a funnel step only when it is the checkout page this
+		// session loaded, in its own funnel (see Module::save_checkout_fields()).
+		if ( isset( $_POST['_wpfunnels_checkout_id'] ) && ! Wpfnl_functions::is_expected_checkout( $_POST['_wpfunnels_checkout_id'], isset( $_POST['_wpfunnels_funnel_id'] ) ? $_POST['_wpfunnels_funnel_id'] : '' ) ) {
+			return;
+		}
+
 		if (isset($_POST['_wpfunnels_checkout_id'])) {
 			$helper->update_checkout_id_post_meta($order_id, sanitize_text_field( $_POST['_wpfunnels_checkout_id'] ) );
 			if (isset($_POST['_wpfunnels_funnel_id'])) {
@@ -166,7 +172,7 @@ class Wcml {
 					$main_products           = isset( $variable_product_check['main_products'] ) ? $variable_product_check['main_products'] : $main_products;
 
 					$is_main_product_in_cart = isset( $variable_product_check['is_main_product_in_cart'] ) ? $variable_product_check['is_main_product_in_cart'] : false;
-					$total                   = $helper->get_custom_subtotal();
+					$total                   = $helper->get_step_products_subtotal( $_POST['_wpfunnels_checkout_id'], $funnel_id );
 					$response = $helper->apply_discount_and_update_total( $order, $total, $discount, $is_main_product_in_cart);
 				}
 			}

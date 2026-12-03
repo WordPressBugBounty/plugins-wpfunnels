@@ -433,7 +433,9 @@ class CheckoutForm extends AbstractDynamicBlock {
 
         $output  = sprintf( '<div class="%1s%2s" style="%3s">', esc_attr( $this->get_classes( $attributes ) ), $additional_classes_str, esc_attr( $this->get_styles( $attributes ) ) );
         $output .= '<div class="wpfnl-block-checkout-form__wrapper wp-block-wpfunnels-checkout">';
-        $output .= do_shortcode('[wpfunnels_checkout]');
+        // Returned into the_content, which runs do_shortcode on it again: posted
+        // checkout values must not be able to form a shortcode.
+        $output .= \WPFunnels\Wpfnl_functions::escape_shortcode_brackets( do_shortcode('[wpfunnels_checkout]') );
         $output .= '</div>';
         $output .= '</div>';
 

@@ -262,6 +262,8 @@ if ( ! $checkout->is_registration_enabled() && $checkout->is_registration_requir
 												?>
 											</div>
 										</div>
+									<?php // Signals form-billing.php that this section owns "Create an account?" and the account fields. ?>
+									<?php do_action( 'wpfunnels/modern_checkout_account_rendered' ); ?>
 									<?php } ?>
 
 									<?php if ( is_user_logged_in() ) { ?>

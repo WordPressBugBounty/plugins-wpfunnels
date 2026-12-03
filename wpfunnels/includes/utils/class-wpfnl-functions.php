@@ -367,9 +367,170 @@ class Wpfnl_functions {
 	public static function is_orderbump_clicked_from_post_data() {
 		if ( ! empty( $_POST['post_data'] ) ) {
 			wp_parse_str( $_POST['post_data'], $post_data );
-			return ! empty( $post_data['_wpfunnels_order_bump_clicked'] ) && 'yes' === $post_data['_wpfunnels_order_bump_clicked'];
+			$flagged = ! empty( $post_data['_wpfunnels_order_bump_clicked'] ) && 'yes' === $post_data['_wpfunnels_order_bump_clicked'];
+		} else {
+			$flagged = ! empty( $_POST['_wpfunnels_order_bump_clicked'] ) && 'yes' === $_POST['_wpfunnels_order_bump_clicked'];
 		}
-		return ! empty( $_POST['_wpfunnels_order_bump_clicked'] ) && 'yes' === $_POST['_wpfunnels_order_bump_clicked'];
+
+		// The flag is a plain form value. It only counts when a bump the shopper
+		// accepted is really in the cart; otherwise it would keep any cart.
+		return $flagged && self::is_order_bump_in_cart();
+	}
+
+
+	/**
+	 * Encode shortcode brackets in rendered markup, outside <script>/<style> blocks.
+	 *
+	 * Checkout fields print the visitor's posted values, and the checkout
+	 * markup can be scanned for shortcodes again (a dynamic block's output in
+	 * the_content, or a page builder's). As &#91; / &#93; the characters look
+	 * and post the same, but cannot start a shortcode. Scripts and styles are
+	 * left as they are, since entities there would change the code (CSS uses
+	 * [attr] selectors). Apply it to markup after the last do_shortcode() that
+	 * builds it: do_shortcode() turns &#91; / &#93; back into brackets.
+	 *
+	 * @param string $html Rendered markup.
+	 *
+	 * @return string
+	 * @since 3.13.10
+	 */
+	public static function escape_shortcode_brackets( $html ) {
+		if ( ! is_string( $html ) || ( false === strpos( $html, '[' ) && false === strpos( $html, ']' ) ) ) {
+			return $html;
+		}
+
+		$parts = preg_split( '#(<script\b[^>]*>.*?</script>|<style\b[^>]*>.*?</style>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE );
+		if ( false === $parts ) {
+			return $html;
+		}
+
+		foreach ( $parts as $i => $part ) {
+			if ( 0 === stripos( $part, '<script' ) || 0 === stripos( $part, '<style' ) ) {
+				continue;
+			}
+			$parts[ $i ] = str_replace( array( '[', ']' ), array( '&#91;', '&#93;' ), $part );
+		}
+
+		return implode( '', $parts );
+	}
+
+
+	/**
+	 * Whether the cart holds an accepted order bump.
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function is_order_bump_in_cart() {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return false;
+		}
+
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+			if ( ! empty( $cart_item['wpfnl_order_bump'] ) ) {
+				return true;
+			}
+		}
+
+		return false;
+	}
+
+
+	/**
+	 * Remember the funnel checkout step whose page this session loaded.
+	 *
+	 * The checkout form posts the step id back, but a form value can name any
+	 * step. The step-specific checkout behaviour (its discount) is applied only
+	 * when the posted step is the one remembered here.
+	 *
+	 * @param int $step_id Checkout step ID.
+	 *
+	 * @return void
+	 * @since 3.13.10
+	 */
+	public static function remember_checkout_step( $step_id ) {
+		if ( function_exists( 'WC' ) && WC()->session ) {
+			WC()->session->set( 'wpfnl_checkout_step_id', absint( $step_id ) );
+		}
+	}
+
+
+	/**
+	 * Whether a product is one of a checkout step's own products.
+	 *
+	 * True for a configured product, a variation of one, or the variable parent
+	 * of a configured variation (Global Funnel products included).
+	 *
+	 * @param int $step_id    Checkout step ID.
+	 * @param int $product_id Product or variation ID.
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function is_checkout_step_product( $step_id, $product_id ) {
+		$step_id    = absint( $step_id );
+		$product_id = absint( $product_id );
+		if ( ! $step_id || ! $product_id || 'checkout' !== get_post_meta( $step_id, '_step_type', true ) || ! function_exists( 'wc_get_product' ) ) {
+			return false;
+		}
+
+		$helper   = class_exists( '\WPFunnels\Modules\Frontend\CheckoutHelper\CheckoutHelper' ) ? \WPFunnels\Modules\Frontend\CheckoutHelper\CheckoutHelper::getInstance() : null;
+		$products = $helper ? $helper->get_main_products( $step_id, self::get_funnel_id_from_step( $step_id ) ) : get_post_meta( $step_id, '_wpfnl_checkout_products', true );
+
+		$allowed = array();
+		foreach ( is_array( $products ) ? $products : array() as $configured ) {
+			$id = isset( $configured['id'] ) ? absint( $configured['id'] ) : 0;
+			if ( ! $id ) {
+				continue;
+			}
+			$allowed[] = $id;
+			$object    = wc_get_product( $id );
+			if ( $object && $object->get_parent_id() ) {
+				$allowed[] = $object->get_parent_id();
+			}
+		}
+
+		$product = wc_get_product( $product_id );
+		if ( ! $product ) {
+			return false;
+		}
+
+		return in_array( $product_id, $allowed, true ) || ( $product->get_parent_id() && in_array( $product->get_parent_id(), $allowed, true ) );
+	}
+
+
+	/**
+	 * Whether a posted checkout step and funnel are this session's funnel checkout.
+	 *
+	 * @param int|string $step_id   Posted `_wpfunnels_checkout_id`.
+	 * @param int|string $funnel_id Posted `_wpfunnels_funnel_id`.
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function is_expected_checkout( $step_id, $funnel_id ) {
+		$step_id = absint( $step_id );
+
+		return $step_id
+			&& self::is_checkout_step_of_session( $step_id )
+			&& absint( $funnel_id ) === absint( self::get_funnel_id_from_step( $step_id ) );
+	}
+
+
+	/**
+	 * Whether the posted checkout step is the one this session's checkout page loaded.
+	 *
+	 * @param int $step_id Posted checkout step ID.
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function is_checkout_step_of_session( $step_id ) {
+		if ( ! $step_id || ! function_exists( 'WC' ) || ! WC()->session ) {
+			return false;
+		}
+
+		return absint( WC()->session->get( 'wpfnl_checkout_step_id' ) ) === absint( $step_id );
 	}
 
 
@@ -440,7 +601,33 @@ class Wpfnl_functions {
 
 		// The bump only counts on the checkout it was accepted on; otherwise
 		// every other funnel's checkout would keep this funnel's cart.
-		return ! empty( $cookie['step_id'] ) && (int) $cookie['step_id'] === (int) $checkout_id;
+		if ( empty( $cookie['step_id'] ) || (int) $cookie['step_id'] !== (int) $checkout_id ) {
+			return false;
+		}
+
+		// The cookie lives for 6 hours, but it only protects a bump that is still in the cart.
+		// After the order is placed WooCommerce empties the cart, and a cookie left behind
+		// must not keep the next visit's checkout empty.
+		return self::cart_has_order_bump_item();
+	}
+
+
+	/**
+	 * Check if the cart holds an accepted order bump.
+	 *
+	 * @return bool
+	 * @since 3.13.8
+	 */
+	public static function cart_has_order_bump_item() {
+		if ( ! function_exists( 'WC' ) || ! WC()->cart ) {
+			return false;
+		}
+		foreach ( WC()->cart->get_cart() as $cart_item ) {
+			if ( ! empty( $cart_item['wpfnl_order_bump'] ) ) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 
@@ -462,6 +649,98 @@ class Wpfnl_functions {
 		if ( ! headers_sent() ) {
 			setcookie( 'wpfnl_order_bump', '', time() - DAY_IN_SECONDS, '/', COOKIE_DOMAIN );
 		}
+	}
+
+
+	/**
+	 * Check if the current user may see a funnel checkout's design with an empty cart.
+	 *
+	 * Only people who can edit the step get the preview. A buyer whose cart is
+	 * empty must not be shown a form that can never be submitted.
+	 *
+	 * @param int $checkout_id Checkout step id.
+	 * @return bool
+	 * @since 3.13.8
+	 */
+	public static function can_preview_empty_checkout( $checkout_id ) {
+		$checkout_id = absint( $checkout_id );
+		return $checkout_id && current_user_can( 'edit_post', $checkout_id );
+	}
+
+
+	/**
+	 * Forget the empty-cart preview of a funnel checkout.
+	 *
+	 * The flag keeps WooCommerce from answering the order review refresh with
+	 * "session expired" while an editor previews an empty checkout. It must not
+	 * outlive that preview.
+	 *
+	 * @return void
+	 * @since 3.13.8
+	 */
+	public static function clear_checkout_preview_mode() {
+		if ( function_exists( 'WC' ) && WC()->session && WC()->session->get( 'wpfnl_checkout_preview_mode' ) ) {
+			WC()->session->__unset( 'wpfnl_checkout_preview_mode' );
+		}
+	}
+
+
+	/**
+	 * Render a funnel checkout whose cart is empty.
+	 *
+	 * The cart is empty when the step's products could not be added (draft,
+	 * deleted, out of stock and so on). Editors get the design preview, as before.
+	 * Buyers get WooCommerce's reason and an "offer unavailable" message instead
+	 * of a $0.00 form that fails on submit.
+	 *
+	 * @param int $checkout_id Checkout step id.
+	 * @return void
+	 * @since 3.13.8
+	 */
+	public static function render_empty_funnel_checkout( $checkout_id ) {
+		if ( self::can_preview_empty_checkout( $checkout_id ) ) {
+			// WC shortcode returns nothing when the cart is empty, so render the
+			// form template directly to keep the design visible. The session flag
+			// lets the order review refresh through (see allow_empty_cart_order_review()).
+			wc_clear_notices();
+			WC()->session->set( 'wpfnl_checkout_preview_mode', true );
+			ob_start();
+			wc_get_template( 'checkout/form-checkout.php', array( 'checkout' => WC()->checkout() ) );
+			echo ob_get_clean(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+			return;
+		}
+
+		self::clear_checkout_preview_mode();
+
+		// A Store Checkout sells whatever is in the cart, so an empty cart there is
+		// just an empty cart. A sales funnel checkout sells its own offer.
+		$funnel_id         = get_post_meta( $checkout_id, '_funnel_id', true );
+		$is_store_checkout = $funnel_id && 'store_checkout' === get_post_meta( $funnel_id, '_wpfnl_funnel_type', true );
+		$default_message   = $is_store_checkout
+			? __( 'Your cart is currently empty.', 'wpfnl' )
+			: __( 'Sorry, this offer is currently unavailable.', 'wpfnl' );
+
+		/**
+		 * Filter the message a buyer sees when the funnel checkout has nothing to sell.
+		 *
+		 * @param string $message     Message text.
+		 * @param int    $checkout_id Checkout step id.
+		 *
+		 * @since 3.13.8
+		 */
+		$message  = apply_filters( 'wpfunnels/empty_checkout_message', $default_message, $checkout_id );
+		$shop_url = $is_store_checkout && wc_get_page_id( 'shop' ) > 0 ? wc_get_page_permalink( 'shop' ) : '';
+		?>
+		<div class="woocommerce wpfnl-checkout-unavailable">
+			<?php echo wc_print_notices( true ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?>
+			<div class="woocommerce-info"><?php echo wp_kses_post( $message ); ?></div>
+			<?php if ( $shop_url ) : ?>
+				<p class="return-to-shop">
+					<a class="button wc-backward" href="<?php echo esc_url( $shop_url ); ?>"><?php esc_html_e( 'Return to shop', 'wpfnl' ); ?></a>
+				</p>
+			<?php endif; ?>
+		</div>
+		<?php
 	}
 
 
@@ -1315,13 +1594,32 @@ class Wpfnl_functions {
 
 
 	/**
+	 * WooCommerce's own order-received URL for an order.
+	 *
+	 * Built from the WooCommerce checkout page, so a translated or custom checkout slug, a
+	 * renamed endpoint and plain permalinks all work (a hard-coded '/checkout/order-received/'
+	 * 404'd there). The checkout *page* is used rather than wc_get_checkout_url(), which a
+	 * global funnel may point at a funnel step.
+	 *
+	 * @param int    $order_id  Order ID.
+	 * @param string $order_key Order key.
+	 *
+	 * @return string
+	 * @since 3.13.10
+	 */
+	public static function get_default_order_received_url( $order_id, $order_key ) {
+		$url = wc_get_endpoint_url( 'order-received', absint( $order_id ), wc_get_page_permalink( 'checkout' ) );
+		return add_query_arg( 'key', rawurlencode( sanitize_text_field( (string) $order_key ) ), $url );
+	}
+
+	/**
 	 * Redirect deafult thank you page
 	 */
 	public static function redirect_to_deafult_thankyou() {
 
-		if ( isset( $_POST['order_id'] ) && $_POST['order_id'] ) {
-			$url = home_url() . '/checkout/order-received/' . $_POST['order_id'] . '/?key=' . $_POST['order_key'];
-			return $url;
+		if ( isset( $_POST['order_id'] ) && $_POST['order_id'] ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			$order_key = isset( $_POST['order_key'] ) ? sanitize_text_field( wp_unslash( $_POST['order_key'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			return self::get_default_order_received_url( absint( $_POST['order_id'] ), $order_key ); // phpcs:ignore WordPress.Security.NonceVerification.Missing
 		} else {
 			add_action(
 				'template_redirect',
@@ -1671,9 +1969,30 @@ class Wpfnl_functions {
 	 * @since 3.13.5
 	 */
 	public static function get_offline_funnel_order_status( $order_status, $order ) {
-		$offer_settings = self::get_offer_settings();
+		if ( ! $order instanceof \WC_Order ) {
+			return $order_status;
+		}
 
-		if ( 'main-order' !== $offer_settings['offer_orders'] || ! self::get_funnel_id_from_order( $order->get_id() ) ) {
+		// Free and Pro both filter this status. When the other one already held the order and scheduled
+		// its release, keep that decision. When an older copy held it without a release, work from the
+		// status the gateway itself would set.
+		if ( in_array( $order_status, array( 'wc-wpfnl-main-order', 'wpfnl-main-order' ), true ) ) {
+			if ( self::is_funnel_order_release_scheduled( $order->get_id() ) ) {
+				return $order_status;
+			}
+			$order_status = self::get_offline_gateway_default_status( $order );
+		}
+
+		$offer_settings = self::get_offer_settings();
+		$funnel_id      = self::get_funnel_id_from_order( $order->get_id() );
+
+		if ( 'main-order' !== $offer_settings['offer_orders'] || ! $funnel_id ) {
+			return $order_status;
+		}
+
+		// Hold the order only while an upsell or downsell can still be added to it. A funnel without
+		// an offer step gets WooCommerce's normal status straight away, with the usual emails.
+		if ( ! self::is_offer_exists_in_funnel( $funnel_id ) ) {
 			return $order_status;
 		}
 
@@ -1681,7 +2000,59 @@ class Wpfnl_functions {
 			return $order_status;
 		}
 
+		/**
+		 * Schedule the release of the held order (WPFunnels Pro moves it to `$order_status` after
+		 * 30 minutes), so it is not stuck when the buyer never reaches the funnel thank-you page.
+		 *
+		 * @since 3.13.8
+		 */
+		do_action( 'wpfunnels/update_order_status_processing', 'wc-wpfnl-main-order', $order_status, $order );
+
 		return 'wc-wpfnl-main-order';
+	}
+
+	/**
+	 * Get the status WooCommerce's offline gateway sets for an order before any filter.
+	 *
+	 * Cash on delivery: On hold when the order has a downloadable item, otherwise Processing.
+	 * Bank transfer: On hold.
+	 *
+	 * @param \WC_Order $order Order.
+	 * @return string
+	 * @since 3.13.8
+	 */
+	public static function get_offline_gateway_default_status( $order ) {
+		if ( 'bacs' === $order->get_payment_method() ) {
+			return 'on-hold';
+		}
+		return $order->has_downloadable_item() ? 'on-hold' : 'processing';
+	}
+
+	/**
+	 * Whether a release of a held funnel order is already scheduled.
+	 *
+	 * @param int $order_id Order ID.
+	 * @return bool
+	 * @since 3.13.8
+	 */
+	public static function is_funnel_order_release_scheduled( $order_id ) {
+		$crons = _get_cron_array();
+		if ( ! is_array( $crons ) ) {
+			return false;
+		}
+		foreach ( $crons as $events ) {
+			if ( empty( $events['wpfnl_cron_update_order_status'] ) || ! is_array( $events['wpfnl_cron_update_order_status'] ) ) {
+				continue;
+			}
+			foreach ( $events['wpfnl_cron_update_order_status'] as $event ) {
+				$args     = isset( $event['args'] ) ? (array) $event['args'] : array();
+				$event_id = isset( $args['order_id'] ) ? $args['order_id'] : reset( $args );
+				if ( (int) $event_id === (int) $order_id ) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/**
@@ -5585,6 +5956,31 @@ class Wpfnl_functions {
 		$order->update_meta_data( '_wpfunnels_offer_accepted_' . absint( $step_id ), 'yes' );
 		$order->save();
 	}
+
+	/**
+	 * Whether the current user may see a real store order as a builder preview.
+	 *
+	 * The order-details widget previews itself with the shop's latest order.
+	 * That order belongs to a customer, so only users who can already see
+	 * orders, or who manage funnels, are shown it. Everyone else gets the
+	 * placeholder, whatever context the widget renders in (REST, AJAX, page
+	 * builder callbacks, the front end).
+	 *
+	 * @return bool
+	 * @since 3.13.10
+	 */
+	public static function can_preview_store_orders() {
+		$can = is_user_logged_in() && ( current_user_can( 'wpf_manage_funnels' ) || current_user_can( 'edit_shop_orders' ) );
+
+		/**
+		 * Filters whether the current user may see the latest store order as a preview.
+		 *
+		 * @param bool $can Whether the preview is allowed.
+		 * @since 3.13.10
+		 */
+		return (bool) apply_filters( 'wpfunnels/can_preview_store_orders', $can );
+	}
+
 
 	/**
 	 * Validates the order owner's authorization.
