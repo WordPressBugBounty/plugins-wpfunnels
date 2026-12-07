@@ -8,6 +8,18 @@ class Telemetry {
 
     private const POSTHOG_API_KEY = 'phc_lpaTTy4DiOGImfWtE6NK8puO5dZ9y3lum35BxUledi4';
 
+    /**
+     * Events older versions queued that must never be sent.
+     *
+     * kui_order_received: v3.9.5 gave the SDK a KUI trigger on every funnel
+     * order with a "2 a week" threshold. The SDK ignores the period and only
+     * resets the counter after a daily flush, so every funnel order after the
+     * second each day queued one event. Rows still in the queue when a site
+     * upgrades would be sent by the current SDK, which flushes every row of
+     * the plugin whatever its name.
+     */
+    private const RETIRED_QUEUED_EVENTS = [ 'kui_order_received' ];
+
     /** @var Telemetry|null */
     private static $instance;
 
@@ -142,15 +154,13 @@ class Telemetry {
         }
 
         try {
-            $this->client->define_triggers( [
-                'onboarding'   => [
-                    'hook'     => 'wpfunnels_setup_wizard_complete',
-                    'callback' => [ $this, 'setup_payload' ],
-                ],
-            ] );
+            $this->client->define_triggers( $this->trigger_config() );
         } catch ( \Exception $e ) {
             // Failure-safe: trigger registration errors must not surface to callers.
         }
+
+        // Drop events older versions queued and must never send (see RETIRED_QUEUED_EVENTS).
+        $this->register_retired_event_purge();
 
         // Admin feature usage → retention/feature_used, at most once a week per feature.
         $this->register_admin_feature_events();
@@ -170,8 +180,10 @@ class Telemetry {
         add_action( 'wpfunnels_after_funnel_created',   [ $this, 'maybe_trigger_first_funnel_nps' ], 20, 2 );
         add_action( 'wpfunnels_template_imported',      [ $this, 'maybe_trigger_first_funnel_nps' ], 20, 1 );
 
-        // Aha milestone (first funnel order) — once per site, see claim_once_per_site().
-        add_action( 'wpfunnels/funnel_order_placed', [ $this, 'handle_aha_milestone' ], 10, 3 );
+        // Funnel order signals: the Aha milestone (once per site) and the weekly
+        // order signal. Sent only when WooCommerce marks a funnel order paid, never
+        // at checkout submit, so failed payments and card-testing bots never count.
+        add_action( 'woocommerce_order_status_changed', [ $this, 'handle_funnel_order_paid' ], 10, 4 );
 
         // Replace generic SDK deactivation reasons with WPFunnels-specific ones.
         add_filter( 'wpfunnels_telemetry_deactivation_reasons', [ $this, 'filter_deactivation_reasons' ] );
@@ -187,6 +199,73 @@ class Telemetry {
         // instance by the plugin_action_links hook it registers for WPFNL_FILE.
         add_action( 'admin_footer', [ $this, 'remove_sdk_deactivation_modal' ], 0 );
         add_action( 'admin_footer', [ $this, 'render_deactivation_modal' ] );
+    }
+
+    /**
+     * Triggers handed to the SDK.
+     *
+     * Never add `kui` or `aha` here: the SDK's KUI threshold fires on every
+     * hit once it is reached (see RETIRED_QUEUED_EVENTS). Send milestones from
+     * the plugin with a once-per-site claim, like handle_aha_milestone().
+     *
+     * @return array
+     */
+    public function trigger_config(): array {
+        return [
+            'onboarding' => [
+                'hook'     => 'wpfunnels_setup_wizard_complete',
+                'callback' => [ $this, 'setup_payload' ],
+            ],
+        ];
+    }
+
+    /**
+     * Purge retired events right before the SDK flushes its queue (priority 10).
+     */
+    private function register_retired_event_purge(): void {
+        $slug = method_exists( $this->client, 'get_slug' ) ? $this->client->get_slug() : 'wpfunnels';
+        $hook = method_exists( $this->client, 'get_cron_hook' ) ? $this->client->get_cron_hook() : $slug . '_telemetry_queue_process';
+
+        add_action(
+            $hook,
+            function () use ( $slug ) {
+                self::purge_retired_queued_events( $slug );
+            },
+            1
+        );
+    }
+
+    /**
+     * Delete this plugin's queued rows of retired events from the shared Linno queue.
+     *
+     * @param string $slug Plugin slug the SDK queues under (from the plugin folder).
+     * @return int Rows deleted.
+     */
+    public static function purge_retired_queued_events( string $slug ): int {
+        global $wpdb;
+
+        try {
+            $table = $wpdb->prefix . 'linno_telemetry_queue';
+
+            if ( $table !== $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) ) {
+                return 0;
+            }
+
+            $placeholders = implode( ', ', array_fill( 0, count( self::RETIRED_QUEUED_EVENTS ), '%s' ) );
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- SDK-owned table; only placeholders are interpolated.
+            $deleted = $wpdb->query(
+                $wpdb->prepare(
+                    "DELETE FROM {$table} WHERE plugin_slug = %s AND event IN ({$placeholders})",
+                    array_merge( [ $slug ], self::RETIRED_QUEUED_EVENTS )
+                )
+            );
+
+            return (int) $deleted;
+        } catch ( \Throwable $e ) {
+            // Telemetry clean-up must never break a cron run.
+            return 0;
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -208,21 +287,7 @@ class Telemetry {
      * (fires at the end of every journey whether or not an automation exists).
      */
     private function register_retention_events(): void {
-        // funnel_order_placed — a WooCommerce order was placed through a funnel checkout.
-        add_action(
-            'wpfunnels/funnel_order_placed',
-            function ( $order_id = 0 ) {
-                $this->send_weekly_feature_used(
-                    'funnel_order_placed',
-                    function () use ( $order_id ) {
-                        $order = function_exists( 'wc_get_order' ) ? wc_get_order( $order_id ) : null;
-                        return [ 'value_bucket' => $order ? self::value_bucket( $order->get_total() ) : 'unknown' ];
-                    }
-                );
-            },
-            10,
-            1
-        );
+        // funnel_order_placed — sent from handle_funnel_order_paid(), once a funnel order is paid.
 
         // order_bump_accepted — a shopper ticked an order bump at checkout (before the order).
         add_action(
@@ -1204,7 +1269,52 @@ class Telemetry {
     // -------------------------------------------------------------------------
 
     /**
-     * Fire the Aha milestone event once per site, on the first funnel order.
+     * A funnel order became paid: send the Aha milestone (once per site) and
+     * the weekly order signal.
+     *
+     * Hooked on woocommerce_order_status_changed. Cheap checks first, since the
+     * hook fires for every status change of every order: consent, then a paid
+     * status, and only then the order's funnel meta. Re-paid transitions
+     * (processing → completed) are absorbed by the once / weekly gates.
+     *
+     * @param int|string    $order_id   Order ID.
+     * @param string        $old_status Previous status (unused).
+     * @param string        $new_status New status, without the `wc-` prefix.
+     * @param \WC_Order|null $order     Order.
+     */
+    public function handle_funnel_order_paid( $order_id, $old_status, $new_status, $order = null ): void {
+        try {
+            if ( ! $this->client || 'yes' !== $this->client->get_optin_state() ) {
+                return;
+            }
+
+            $paid_statuses = function_exists( 'wc_get_is_paid_statuses' ) ? wc_get_is_paid_statuses() : [ 'processing', 'completed' ];
+            if ( ! in_array( (string) $new_status, $paid_statuses, true ) ) {
+                return;
+            }
+
+            if ( ! $order instanceof \WC_Order ) {
+                $order = function_exists( 'wc_get_order' ) ? wc_get_order( $order_id ) : null;
+            }
+            if ( ! $order instanceof \WC_Order || 'yes' !== $order->get_meta( '_wpfunnels_order' ) ) {
+                return;
+            }
+
+            $this->handle_aha_milestone( $order->get_id(), $order->get_meta( '_wpfunnels_funnel_id' ), $order->get_meta( '_wpfunnels_checkout_id' ) );
+
+            $this->send_weekly_feature_used(
+                'funnel_order_placed',
+                function () use ( $order ) {
+                    return [ 'value_bucket' => self::value_bucket( $order->get_total() ) ];
+                }
+            );
+        } catch ( \Throwable $e ) {
+            // Telemetry must never break an order status change.
+        }
+    }
+
+    /**
+     * Fire the Aha milestone event once per site, on the first paid funnel order.
      *
      * @param int|string $order_id    Order ID.
      * @param int|string $funnel_id   Funnel ID.

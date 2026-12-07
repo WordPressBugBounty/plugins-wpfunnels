@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.1
 Requires PHP: 7.4
-Stable tag: 3.13.10
+Stable tag: 3.13.11
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -576,6 +576,10 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.11 (2026-12-07) =
+- Fixed: Opt-in usage tracking no longer sends an event for every funnel order. Leftover events queued by older versions are now cleared.
+- Improved: Opt-in usage tracking now counts a funnel order only after payment is confirmed, so failed payments and bot checkouts are no longer counted.
+
 = 3.13.10 (2026-12-02) =
 - Improved: The checkout fields editor now explains why a field change could not be applied.
 - Fixed: Funnel checkout discounts now apply only to eligible products and the checkout step the customer is on.
