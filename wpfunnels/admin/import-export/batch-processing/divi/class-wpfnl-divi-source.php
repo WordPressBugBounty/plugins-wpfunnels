@@ -27,8 +27,9 @@ class Wpfnl_Divi_Source {
 	 * @since 1.0.0
 	 */
 	public function import_single_template( $step_id ) {
-		
-		add_filter( 'wp_kses_allowed_html', array( $this, 'allowed_tags_and_attributes' ), 10, 2 );
+		// No wp_kses_allowed_html filter here: one used to be added with a callback this class
+		// never had, and it stayed registered, so every later post save that ran KSES (WP-Cron,
+		// users without unfiltered_html) died on it and took the rest of the import down.
 		$content = get_post_field( 'post_content', $step_id );
 		if ( $content ) {
 			$content = Wpfnl_Importer_Helper::get_instance()->get_post_contents( $step_id );

@@ -59,7 +59,7 @@ class ReportTools {
 			],
 
 			'wpfunnels/list-funnel-orders' => [
-				'description' => 'List parent orders and their child offer orders (order bump / upsell / downsell) placed through funnels, with a per-order revenue breakdown.',
+				'description' => 'List parent orders and their child offer orders (order bump / upsell / downsell) placed through funnels, with a per-order revenue breakdown. Filter by funnel and/or by customer (customer_email or user_id) to see what one person bought through funnels.',
 				'category'    => 'reports',
 				'readonly'    => true,
 				'destructive' => false,
@@ -70,6 +70,15 @@ class ReportTools {
 							'funnel_id' => [
 								'type'        => 'integer',
 								'description' => 'Filter by funnel ID (0 or omitted for all funnels).',
+							],
+							'customer_email' => [
+								'type'        => 'string',
+								'format'      => 'email',
+								'description' => 'Only orders placed by this customer (billing email, or the WordPress user with this email).',
+							],
+							'user_id'        => [
+								'type'        => 'integer',
+								'description' => 'Only orders placed by this WordPress user.',
 							],
 						],
 						MCPHelper::paginationSchema()
@@ -422,8 +431,26 @@ class ReportTools {
 		$page      = isset( $input['page'] ) ? max( 1, (int) $input['page'] ) : 1;
 		$per_page  = MCPHelper::perPage( isset( $input['per_page'] ) ? $input['per_page'] : MCPHelper::DEFAULT_PER_PAGE );
 
-		$table = $wpdb->prefix . 'wpfnl_stats';
-		$where = $funnel_id ? $wpdb->prepare( 'WHERE funnel_id = %d', $funnel_id ) : '';
+		$table      = $wpdb->prefix . 'wpfnl_stats';
+		$conditions = [];
+		if ( $funnel_id ) {
+			$conditions[] = $wpdb->prepare( 'funnel_id = %d', $funnel_id );
+		}
+
+		$customer_email = isset( $input['customer_email'] ) ? sanitize_email( $input['customer_email'] ) : '';
+		$user_id        = isset( $input['user_id'] ) ? (int) $input['user_id'] : 0;
+		if ( $customer_email || $user_id ) {
+			$order_ids = self::customerOrderIds( $customer_email, $user_id );
+			if ( is_wp_error( $order_ids ) ) {
+				return $order_ids;
+			}
+			if ( empty( $order_ids ) ) {
+				return MCPHelper::paginate( [], 0, $page, $per_page );
+			}
+			$conditions[] = 'order_id IN (' . implode( ',', array_map( 'intval', $order_ids ) ) . ')';
+		}
+
+		$where = $conditions ? 'WHERE ' . implode( ' AND ', $conditions ) : '';
 
 		$total = (int) $wpdb->get_var( "SELECT COUNT(id) FROM {$table} {$where}" ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 
@@ -456,6 +483,46 @@ class ReportTools {
 		);
 
 		return MCPHelper::paginate( $items, $total, $page, $per_page );
+	}
+
+	/**
+	 * WooCommerce order ids placed by a customer, matched on billing email
+	 * and on the customer user id (a guest checkout has only the email).
+	 *
+	 * @param string $email   Customer email.
+	 * @param int    $user_id WordPress user id.
+	 * @return int[]|\WP_Error
+	 * @since 3.13.11
+	 */
+	private static function customerOrderIds( $email, $user_id ) {
+		if ( ! function_exists( 'wc_get_orders' ) ) {
+			return MCPHelper::error( 'woocommerce_inactive', 'WooCommerce is not active, so orders cannot be filtered by customer.' );
+		}
+
+		if ( $user_id && ! $email ) {
+			$user = get_userdata( $user_id );
+			if ( ! $user ) {
+				return MCPHelper::error( 'not_found', sprintf( 'WordPress user %d not found.', $user_id ) );
+			}
+			$email = $user->user_email;
+		}
+		if ( $email && ! $user_id ) {
+			$user    = get_user_by( 'email', $email );
+			$user_id = $user ? (int) $user->ID : 0;
+		}
+
+		$match = array_values( array_filter( [ $email, $user_id ] ) );
+
+		$ids = wc_get_orders(
+			[
+				'customer' => $match,
+				'type'     => 'shop_order',
+				'limit'    => -1,
+				'return'   => 'ids',
+			]
+		);
+
+		return array_map( 'intval', (array) $ids );
 	}
 
 	/**

@@ -120,6 +120,20 @@ class ConversationStore {
 	}
 
 	/**
+	 * The shared ai-core store once WPFunnels' conversations moved there
+	 * (ConversationMigration), else null.
+	 *
+	 * @return \GetWPF\AICore\Agent\SharedStore|null
+	 * @since 3.13.11
+	 */
+	private static function shared() {
+		if ( ! class_exists( '\\GetWPF\\AICore\\Agent\\SharedStore' ) || ! \GetWPF\AICore\Agent\SharedStore::ready( 'wpfunnels' ) ) {
+			return null;
+		}
+		return new \GetWPF\AICore\Agent\SharedStore( 'wpfunnels' );
+	}
+
+	/**
 	 * Start a conversation.
 	 *
 	 * @param int    $user_id      Owner.
@@ -130,6 +144,15 @@ class ConversationStore {
 	 * @return int Conversation id.
 	 */
 	public static function createConversation( $user_id, $provider, $context_type, $context_id, $title ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			$id = $shared->createConversation( (int) $user_id, (string) $provider, (string) $context_type, (int) $context_id, (string) $title );
+			if ( $id > 0 ) {
+				do_action( 'wpfunnels_ai_chat_started', $id, (int) $user_id, (string) $context_type, (int) $context_id );
+			}
+			return $id;
+		}
+
 		self::ensureTables();
 
 		global $wpdb;
@@ -163,6 +186,11 @@ class ConversationStore {
 	 * @return array|null
 	 */
 	public static function getConversation( $conversation_id ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			return $shared->getConversation( (int) $conversation_id );
+		}
+
 		global $wpdb;
 
 		$table = $wpdb->prefix . self::CONVERSATIONS_TABLE;
@@ -203,6 +231,11 @@ class ConversationStore {
 	 * @return array
 	 */
 	public static function listConversations( $user_id, $context_type = '', $context_id = 0, $limit = 50, $offset = 0 ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			return $shared->listConversations( (int) $user_id, (string) $context_type, (int) $context_id, (int) $limit, (int) $offset );
+		}
+
 		self::ensureTables();
 
 		global $wpdb;
@@ -244,6 +277,12 @@ class ConversationStore {
 	 * @return void
 	 */
 	public static function updateConversation( $conversation_id, $fields ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			$shared->updateConversation( (int) $conversation_id, (array) $fields );
+			return;
+		}
+
 		global $wpdb;
 
 		if ( array_key_exists( 'pending', $fields ) && null !== $fields['pending'] ) {
@@ -265,6 +304,12 @@ class ConversationStore {
 	 * @return void
 	 */
 	public static function deleteConversation( $conversation_id ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			$shared->deleteConversation( (int) $conversation_id );
+			return;
+		}
+
 		global $wpdb;
 
 		$wpdb->delete( $wpdb->prefix . self::MESSAGES_TABLE, [ 'conversation_id' => (int) $conversation_id ] ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -281,6 +326,11 @@ class ConversationStore {
 	 * @return int Message id.
 	 */
 	public static function appendMessage( $conversation_id, $role, $content, $meta = [] ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			return $shared->appendMessage( (int) $conversation_id, (string) $role, (array) $content, (array) $meta );
+		}
+
 		global $wpdb;
 
 		$wpdb->insert( // phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -305,6 +355,11 @@ class ConversationStore {
 	 * @return array
 	 */
 	public static function getMessages( $conversation_id ) {
+		$shared = self::shared();
+		if ( $shared ) {
+			return $shared->getMessages( (int) $conversation_id );
+		}
+
 		global $wpdb;
 
 		$table = $wpdb->prefix . self::MESSAGES_TABLE;

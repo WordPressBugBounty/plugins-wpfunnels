@@ -1551,14 +1551,16 @@ class FunnelController extends Wpfnl_REST_Controller
 		 */
 		$base_revision = isset($request['revision']) ? sanitize_text_field($request['revision']) : '';
 
-		if ($funnel_id && '' !== $base_revision && self::get_funnel_revision($funnel_id) !== $base_revision) {
+		/*
+		 * Without a funnel there is nothing to write the graph to; saying so
+		 * beats a 200 that saved nothing, which the editor took as saved.
+		 */
+		$funnel_id = absint($funnel_id);
+		if (!$funnel_id || WPFNL_FUNNELS_POST_TYPE !== get_post_type($funnel_id)) {
 			return new WP_Error(
-				'wpfunnels_funnel_conflict',
-				__('This funnel was changed somewhere else (another tab, another user or an import) since it was opened. The canvas now shows the latest version; please make your last change again.', 'wpfnl'),
-				array(
-					'status'   => 409,
-					'revision' => self::get_funnel_revision($funnel_id),
-				)
+				'wpfunnels_funnel_not_found',
+				__('This funnel no longer exists, so the canvas could not be saved.', 'wpfnl'),
+				array('status' => 404)
 			);
 		}
 
@@ -1593,6 +1595,27 @@ class FunnelController extends Wpfnl_REST_Controller
 
 		}
 		$funnel_data['drawflow']['Home']['data'] = apply_filters('wpfunnels/modify_funnel_data', $_steps);
+
+		$current_revision = self::get_funnel_revision($funnel_id);
+
+		/*
+		 * A retried save whose first try did reach the server (the answer was
+		 * lost to a timeout or a dropped connection) carries the revision from
+		 * before it. The graph it sends is already the stored one, so it is
+		 * not a conflict: writing it again changes nothing.
+		 */
+		if ('' !== $base_revision && $current_revision !== $base_revision
+			&& md5(maybe_serialize($funnel_data)) !== $current_revision) {
+			return new WP_Error(
+				'wpfunnels_funnel_conflict',
+				__('This funnel was changed somewhere else (another tab, another user or an import) since it was opened. The canvas now shows the latest version; please make your last change again.', 'wpfnl'),
+				array(
+					'status'   => 409,
+					'revision' => $current_revision,
+				)
+			);
+		}
+
 		update_post_meta($funnel_id, '_funnel_data', $funnel_data);
 		update_post_meta($funnel_id, 'funnel_identifier', $funnel_identifier);
 

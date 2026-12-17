@@ -115,12 +115,16 @@ class SingleShotAIService {
 
 		try {
 			$res = $provider->chat( $system_prompt, $messages, [] );
+			if ( is_wp_error( $res ) ) {
+				// Provider errors (auth, quota, network) are returned, not fatal.
+				return new WP_Error( 'task_execution_failed', $res->get_error_message(), [ 'status' => 502 ] );
+			}
 			return [
 				'success' => true,
 				'task'    => $task,
-				'result'  => $res['text'],
+				'result'  => isset( $res['text'] ) ? $res['text'] : '',
 			];
-		} catch ( Exception $e ) {
+		} catch ( \Throwable $e ) {
 			return new WP_Error( 'task_execution_failed', $e->getMessage(), [ 'status' => 500 ] );
 		}
 	}

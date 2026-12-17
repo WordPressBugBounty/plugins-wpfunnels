@@ -485,57 +485,89 @@ class StoreCheckoutController extends Wpfnl_REST_Controller {
 
 
 	/**
-	 * Search WooCommerce products for the conditions UI.
+	 * Most results one condition search returns.
+	 */
+	const SEARCH_LIMIT = 30;
+
+
+	/**
+	 * Search WooCommerce products (and their variations) for the conditions UI.
 	 *
-	 * @param WP_REST_Request $request
-	 * @return WP_REST_Response
-	 * @since 3.6.0
+	 * Ids come from WooCommerce's own product search, the one the product
+	 * screens use: a single LIMITed query over titles and SKUs that search
+	 * plugins can replace through `woocommerce_product_pre_search_products`.
+	 * The rule only stores ids and names, so no product object is built: the
+	 * old loop loaded each product (and the classic search every variation),
+	 * which timed out on large catalogs with variable products.
+	 *
+	 * Variations are listed too: the condition matches a cart item by its
+	 * variation id as well as its product id.
+	 *
+	 * @param WP_REST_Request $request Full data about the request.
+	 *
+	 * @return WP_REST_Response|WP_Error
+	 * @since  3.6.0
 	 */
 	public function search_products( $request ) {
-		$search  = $request->get_param( 'search' );
-		$results = array();
-
-		$args = array(
-			'post_type'      => 'product',
-			'post_status'    => 'publish',
-			'posts_per_page' => 30,
-			'fields'         => 'ids',
-		);
-
-		if ( ! empty( $search ) ) {
-			$args['s'] = $search;
+		if ( ! Wpfnl_functions::is_wc_active() ) {
+			return $this->woocommerce_inactive_error();
 		}
 
-		$ids = get_posts( $args );
+		global $wpdb;
 
-		foreach ( $ids as $id ) {
-			$product = wc_get_product( $id );
-			if ( ! $product ) {
-				continue;
+		try {
+			$search     = trim( (string) $request->get_param( 'search' ) );
+			$data_store = \WC_Data_Store::load( 'product' );
+			$queries    = $wpdb->num_queries;
+			$ids        = $data_store->search_products( $search, '', true, false, self::SEARCH_LIMIT );
+
+			// Each query resets last_error, so only one the search ran can set it here.
+			if ( $wpdb->num_queries > $queries && '' !== $wpdb->last_error ) {
+				return $this->search_failed_error( 'wpfnl_search_db_error' );
 			}
-			$results[] = array(
-				'id'   => $id,
-				'name' => $product->get_name(),
-			);
+
+			$ids = array_slice( array_filter( array_map( 'absint', (array) $ids ) ), 0, self::SEARCH_LIMIT );
+			_prime_post_caches( $ids, false, false );
+
+			$items = array();
+			foreach ( $ids as $id ) {
+				$post = get_post( $id );
+				if ( ! $post || ! in_array( $post->post_type, array( 'product', 'product_variation' ), true ) ) {
+					continue;
+				}
+
+				$items[] = array(
+					'id'   => $id,
+					'name' => $this->decode_label( $post->post_title ),
+				);
+			}
+		} catch ( \Throwable $e ) {
+			return $this->search_failed_error( 'wpfnl_search_failed' );
 		}
 
-		return rest_ensure_response( array(
-			'success' => true,
-			'items'   => $results,
-		) );
+		return rest_ensure_response(
+			array(
+				'success' => true,
+				'items'   => $items,
+			)
+		);
 	}
 
 
 	/**
 	 * Search WooCommerce product taxonomy terms for the conditions UI.
 	 *
-	 * @param WP_REST_Request $request
+	 * WordPress stores a term name with `&` saved as `&amp;`, so the search
+	 * term is normalized the same way before it is matched, and names are
+	 * decoded before they go to the UI.
+	 *
+	 * @param WP_REST_Request $request Full data about the request.
+	 *
 	 * @return WP_REST_Response|WP_Error
-	 * @since 3.6.0
+	 * @since  3.6.0
 	 */
 	public function search_terms( $request ) {
 		$taxonomy = $request->get_param( 'taxonomy' );
-		$search   = $request->get_param( 'search' );
 
 		if ( ! in_array( $taxonomy, array( 'product_cat', 'product_tag' ), true ) ) {
 			return new WP_Error(
@@ -545,32 +577,96 @@ class StoreCheckoutController extends Wpfnl_REST_Controller {
 			);
 		}
 
-		$args = array(
-			'taxonomy'   => $taxonomy,
-			'hide_empty' => false,
-			'number'     => 50,
-		);
-
-		if ( ! empty( $search ) ) {
-			$args['search'] = $search;
+		if ( ! Wpfnl_functions::is_wc_active() || ! taxonomy_exists( $taxonomy ) ) {
+			return $this->woocommerce_inactive_error();
 		}
 
-		$terms   = get_terms( $args );
-		$results = array();
+		try {
+			$search = trim( (string) $request->get_param( 'search' ) );
+			$args   = array(
+				'taxonomy'               => $taxonomy,
+				'hide_empty'             => false,
+				'number'                 => self::SEARCH_LIMIT,
+				'orderby'                => 'name',
+				'update_term_meta_cache' => false,
+			);
 
-		if ( ! is_wp_error( $terms ) ) {
+			if ( '' !== $search ) {
+				$args['search'] = wp_kses_normalize_entities( $search );
+			}
+
+			$terms = get_terms( $args );
+
+			if ( is_wp_error( $terms ) ) {
+				return $this->search_failed_error( $terms->get_error_code() );
+			}
+
+			$items = array();
 			foreach ( $terms as $term ) {
-				$results[] = array(
-					'id'   => $term->term_id,
-					'name' => $term->name,
+				$items[] = array(
+					'id'   => (int) $term->term_id,
+					'name' => $this->decode_label( $term->name ),
 				);
 			}
+		} catch ( \Throwable $e ) {
+			return $this->search_failed_error( 'wpfnl_search_failed' );
 		}
 
-		return rest_ensure_response( array(
-			'success' => true,
-			'items'   => $results,
-		) );
+		return rest_ensure_response(
+			array(
+				'success' => true,
+				'items'   => $items,
+			)
+		);
+	}
+
+
+	/**
+	 * A stored name as plain text for the UI.
+	 *
+	 * @param string $label Name as stored.
+	 *
+	 * @return string
+	 * @since  3.13.12
+	 */
+	private function decode_label( $label ) {
+		return html_entity_decode( (string) $label, ENT_QUOTES, get_bloginfo( 'charset' ) );
+	}
+
+
+	/**
+	 * Error for a condition search while WooCommerce is not active.
+	 *
+	 * @return WP_Error
+	 * @since  3.13.12
+	 */
+	private function woocommerce_inactive_error() {
+		return new WP_Error(
+			'wpfnl_woocommerce_inactive',
+			__( 'WooCommerce is not active, so products, categories and tags cannot be searched.', 'wpfnl' ),
+			array( 'status' => 503 )
+		);
+	}
+
+
+	/**
+	 * Error for a condition search that could not finish.
+	 *
+	 * The code is kept, sanitized, so the activity trail can report what failed.
+	 *
+	 * @param string $code Error code.
+	 *
+	 * @return WP_Error
+	 * @since  3.13.12
+	 */
+	private function search_failed_error( $code ) {
+		$code = sanitize_key( (string) $code );
+
+		return new WP_Error(
+			'' !== $code ? $code : 'wpfnl_search_failed',
+			__( 'The search could not be completed. Please try again.', 'wpfnl' ),
+			array( 'status' => 500 )
+		);
 	}
 
 

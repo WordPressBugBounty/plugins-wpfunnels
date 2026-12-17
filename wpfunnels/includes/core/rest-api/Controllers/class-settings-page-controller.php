@@ -218,6 +218,10 @@ class SettingsPageController extends Wpfnl_REST_Controller {
 		$is_pro_activated      = Wpfnl_functions::is_wpfnl_pro_activated();
 		$is_pro_license_active = (bool) apply_filters( 'wpfunnels/is_pro_license_activated', false );
 
+		// Rolling back replaces the plugin files, so only users who may update
+		// plugins get the versions list and the nonce-signed rollback URL.
+		$can_update_plugins = current_user_can( 'update_plugins' );
+
 		return rest_ensure_response(
 			array(
 				'success'      => true,
@@ -238,14 +242,23 @@ class SettingsPageController extends Wpfnl_REST_Controller {
 					'gtmEvents'        => Wpfnl_functions::get_gtm_events(),
 					'pixelEvents'      => Wpfnl_functions::get_facebook_events(),
 					'analyticsRoles'   => array_values( Wpfnl_functions::get_user_roles() ),
-					'rollbackVersions' => $module ? array_values( (array) $module->get_roll_back_versions() ) : array(),
+					'rollbackVersions' => ( $can_update_plugins && $module ) ? array_values( (array) $module->get_roll_back_versions() ) : array(),
 					/*
 					 * Reinstalling is an admin-post action, not a setting, so the
 					 * screen follows this URL with the chosen version swapped in
 					 * for the VERSION placeholder — the nonce has to be minted
 					 * here, which is exactly what the legacy view did.
 					 */
-					'rollbackUrl'      => wp_nonce_url( admin_url( 'admin-post.php?action=wpfunnels_rollback&version=VERSION' ), 'wpfunnels_rollback' ),
+					// Built raw, not with wp_nonce_url(): that HTML-escapes the
+					// `&`, and the screen uses this as an href, not as markup.
+					'rollbackUrl'      => $can_update_plugins ? add_query_arg(
+						array(
+							'action'   => 'wpfunnels_rollback',
+							'version'  => 'VERSION',
+							'_wpnonce' => wp_create_nonce( 'wpfunnels_rollback' ),
+						),
+						admin_url( 'admin-post.php' )
+					) : '',
 					'logFiles'         => $this->get_log_files(),
 					'homeUrl'          => home_url(),
 					'adminEmail'       => get_option( 'admin_email' ),
@@ -263,6 +276,7 @@ class SettingsPageController extends Wpfnl_REST_Controller {
 					'isProLicenseActive'  => $is_pro_license_active,
 					'isGlobalFunnel'      => (bool) Wpfnl_functions::is_global_funnel_activated(),
 					'canManageOptions'    => current_user_can( 'manage_options' ),
+					'canUpdatePlugins'    => $can_update_plugins,
 					// The analytics panel is behind both the Pro plugin running
 					// and the same filter the legacy view checked.
 					'isAnalyticsVisible'  => (bool) apply_filters( 'wpfunnels/is_wpfnl_pro_active', false ),

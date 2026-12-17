@@ -35,6 +35,75 @@ class MCPInit {
 	private const SERVER_ID = 'wpfunnels';
 
 	/**
+	 * Option that lets external MCP clients run destructive tools.
+	 * 'no' (default): destructive tools are refused over MCP.
+	 */
+	const ALLOW_DESTRUCTIVE_OPTION = '_wpfnl_mcp_allow_destructive';
+
+	/**
+	 * Set once this request has passed the MCP transport gate, i.e. the
+	 * current request is an external MCP client call, not the copilot.
+	 *
+	 * @var bool
+	 */
+	private static $is_mcp_request = false;
+
+	/**
+	 * Whether the current request came in through the MCP endpoint.
+	 *
+	 * @return bool
+	 * @since 3.13.11
+	 */
+	public static function isMcpRequest() {
+		return self::$is_mcp_request
+			|| ( class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) && \GetWPF\AICore\Mcp\Server::isMcpRequest() );
+	}
+
+	/**
+	 * Whether the admin allows external MCP clients to run destructive tools.
+	 *
+	 * Over MCP the "confirm: true" flag is set by the agent itself, so it is
+	 * not a human approval. Destructive tools stay refused unless the admin
+	 * turns this on.
+	 *
+	 * @return bool
+	 * @since 3.13.11
+	 */
+	public static function allowsDestructiveTools() {
+		$allowed = 'yes' === get_option( self::ALLOW_DESTRUCTIVE_OPTION, 'no' );
+
+		/**
+		 * Filter whether external MCP clients may run destructive tools.
+		 *
+		 * @since 3.13.11
+		 * @param bool $allowed Current setting.
+		 */
+		return (bool) apply_filters( 'wpfunnels/mcp_allow_destructive_tools', $allowed );
+	}
+
+	/**
+	 * Policy escape hatch for the "Allow destructive tools" setting.
+	 *
+	 * Without an approval queue the ai-core policy turns destructive tools
+	 * off for external agents. An admin who turned this setting on keeps the
+	 * earlier behaviour (the tool runs after the agent re-calls it with
+	 * confirm:true), but only where the preset would ask, never in Read only.
+	 *
+	 * @param string $mode   Mode from the policy (off).
+	 * @param string $tier   Tier of the tool.
+	 * @param string $client copilot|mcp.
+	 * @param string $name   Ability name.
+	 * @return bool
+	 */
+	public static function allowsOffTool( $mode, $tier, $client, $name ) {
+		return 'mcp' === $client
+			&& 'destructive' === $tier
+			&& self::allowsDestructiveTools()
+			&& class_exists( '\\GetWPF\\AICore\\Policy\\Policy' )
+			&& 'ask' === \GetWPF\AICore\Policy\Policy::configuredMode( $name, $tier, 'mcp' );
+	}
+
+	/**
 	 * Wire up all hooks.
 	 *
 	 * Ability registration always runs (whenever the Abilities API is present):
@@ -56,6 +125,10 @@ class MCPInit {
 		if ( $expose_server ) {
 			add_action( 'mcp_adapter_init', [ $this, 'registerServer' ] );
 
+			// Serve WPFunnels tools on the combined /getwpf/mcp endpoint too (ai-core).
+			add_filter( 'getwpf_ai/mcp_namespaces', [ $this, 'addCombinedNamespace' ] );
+			add_filter( 'getwpf_ai/mcp_show_off_tool', [ $this, 'showOffTool' ], 10, 3 );
+
 			// The adapter package is PSR-4 only: vendoring it does not boot it, and
 			// nothing fires `mcp_adapter_init` until someone asks for the singleton.
 			// It self-hooks on init/rest_api_init and guards against double
@@ -70,6 +143,35 @@ class MCPInit {
 		foreach ( [ 'wpfunnels_after_funnel_creation', 'wpfunnels_after_step_creation', 'wpfunnels/ai/funnel_created' ] as $hook ) {
 			add_action( $hook, $invalidate );
 		}
+	}
+
+	/**
+	 * Opt the wpfunnels namespace into the combined MCP endpoint.
+	 *
+	 * @param array $namespaces Namespaces.
+	 * @return array
+	 * @since 3.13.11
+	 */
+	public function addCombinedNamespace( $namespaces ) {
+		$namespaces   = (array) $namespaces;
+		$namespaces[] = 'wpfunnels';
+		return $namespaces;
+	}
+
+	/**
+	 * Keep an off destructive tool listed while "Allow destructive tools" still permits it.
+	 *
+	 * @param bool   $show Current decision.
+	 * @param string $name Ability name.
+	 * @param string $tier Tier.
+	 * @return bool
+	 * @since 3.13.11
+	 */
+	public function showOffTool( $show, $name, $tier ) {
+		if ( 0 !== strpos( (string) $name, 'wpfunnels/' ) ) {
+			return (bool) $show;
+		}
+		return (bool) $show || self::allowsOffTool( 'off', (string) $tier, 'mcp', (string) $name );
 	}
 
 	/**
@@ -172,6 +274,11 @@ class MCPInit {
 			array_keys( AbilitiesRegistrar::getDefinitions() )
 		);
 
+		// Shared getwpf/* tools (orders, people, integrations) are served here too.
+		if ( class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) ) {
+			$ability_names = array_merge( (array) $ability_names, \GetWPF\AICore\Mcp\Server::sharedToolNames() );
+		}
+
 		/** Namespace of the MCP endpoint. */
 		$namespace = apply_filters( 'wpfunnels/mcp_server_namespace', 'wpfunnels' );
 		/** Route of the MCP endpoint. */
@@ -265,7 +372,13 @@ class MCPInit {
 		 * @param bool             $allowed Whether the request may reach the server.
 		 * @param \WP_REST_Request $request The incoming request.
 		 */
-		return (bool) apply_filters( 'wpfunnels/mcp_transport_allowed', $allowed, $request );
+		$allowed = (bool) apply_filters( 'wpfunnels/mcp_transport_allowed', $allowed, $request );
+
+		if ( $allowed ) {
+			self::$is_mcp_request = true;
+		}
+
+		return $allowed;
 	}
 
 	/**
@@ -278,5 +391,56 @@ class MCPInit {
 		$route     = apply_filters( 'wpfunnels/mcp_server_route', 'mcp' );
 
 		return rest_url( trailingslashit( $namespace ) . $route );
+	}
+
+	/**
+	 * How many tools external agents can actually use right now.
+	 *
+	 * Same list the endpoint serves (WPFunnels' tools plus the shared getwpf/*
+	 * ones), each run through the AI policy the way tools/list is: a tool that
+	 * is off for the MCP client is not counted, unless the plugin still permits
+	 * it ("Allow destructive tools"). Covers the kill switch, the permission
+	 * preset and per-tool overrides.
+	 *
+	 * @return array{total: int, available: int, killed: bool}
+	 * @since 3.13.11
+	 */
+	public static function toolAvailability() {
+		$names = (array) apply_filters(
+			'wpfunnels/mcp_ability_names',
+			array_keys( AbilitiesRegistrar::getDefinitions() )
+		);
+		if ( class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) ) {
+			$names = array_merge( $names, \GetWPF\AICore\Mcp\Server::sharedToolNames() );
+		}
+		$names = array_values( array_unique( array_filter( array_map( 'strval', $names ) ) ) );
+		$total = count( $names );
+
+		if ( ! class_exists( '\\GetWPF\\AICore\\Policy\\Policy' ) || ! class_exists( '\\GetWPF\\AICore\\Policy\\Tiers' ) ) {
+			return [ 'total' => $total, 'available' => $total, 'killed' => false ];
+		}
+
+		if ( class_exists( '\\GetWPF\\AICore\\Settings\\Settings' ) && \GetWPF\AICore\Settings\Settings::isKilled() ) {
+			return [ 'total' => $total, 'available' => 0, 'killed' => true ];
+		}
+
+		$available = 0;
+		foreach ( $names as $name ) {
+			$ability = function_exists( 'wp_get_ability' ) ? wp_get_ability( $name ) : null;
+			$mode    = \GetWPF\AICore\Policy\Policy::modeFor(
+				$name,
+				\GetWPF\AICore\Policy\Tiers::of( $ability ? $ability : $name ),
+				[
+					'client'  => \GetWPF\AICore\Policy\Policy::CLIENT_MCP,
+					'user_id' => get_current_user_id(),
+				]
+			);
+			if ( \GetWPF\AICore\Policy\Policy::OFF !== $mode
+				|| ( class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) && \GetWPF\AICore\Mcp\Server::showsOffTool( $name ) ) ) {
+				++$available;
+			}
+		}
+
+		return [ 'total' => $total, 'available' => $available, 'killed' => false ];
 	}
 }

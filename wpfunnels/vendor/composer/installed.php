@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'wpfunnels/wpfunnels',
-        'pretty_version' => 'dev-master',
-        'version' => 'dev-master',
-        'reference' => '932c512fc243e3bffe5a3e181690007cce09aecb',
+        'pretty_version' => 'dev-develop',
+        'version' => 'dev-develop',
+        'reference' => '92e40b06a9c9622efb96cc843a5b2d6f2967415b',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -35,6 +35,17 @@
             'type' => 'library',
             'install_path' => __DIR__ . '/../deliciousbrains/wp-background-processing',
             'aliases' => array(),
+            'dev_requirement' => false,
+        ),
+        'getwpf/ai-core' => array(
+            'pretty_version' => 'dev-main',
+            'version' => 'dev-main',
+            'reference' => 'b20d0ed22551f29f5a2a676fd2820e283526b2e5',
+            'type' => 'library',
+            'install_path' => __DIR__ . '/../getwpf/ai-core',
+            'aliases' => array(
+                0 => '9999999-dev',
+            ),
             'dev_requirement' => false,
         ),
         'guzzlehttp/psr7' => array(
@@ -239,9 +250,9 @@
             'dev_requirement' => false,
         ),
         'wpfunnels/wpfunnels' => array(
-            'pretty_version' => 'dev-master',
-            'version' => 'dev-master',
-            'reference' => '932c512fc243e3bffe5a3e181690007cce09aecb',
+            'pretty_version' => 'dev-develop',
+            'version' => 'dev-develop',
+            'reference' => '92e40b06a9c9622efb96cc843a5b2d6f2967415b',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

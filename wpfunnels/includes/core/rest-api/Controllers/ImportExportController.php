@@ -120,6 +120,25 @@ class ImportExportController extends Wpfnl_REST_Controller
             ],
         ]);
 
+        register_rest_route(
+            $this->namespace,
+            '/' . $this->rest_base . '/import-continue',
+            [
+                [
+                    'methods'             => \WP_REST_Server::CREATABLE,
+                    'callback'            => [ $this, 'continue_import' ],
+                    'permission_callback' => [ $this, 'update_items_permissions_check' ],
+                    'args'                => [
+                        'run_id' => [
+                            'type'              => 'string',
+                            'required'          => true,
+                            'sanitize_callback' => 'sanitize_text_field',
+                        ],
+                    ],
+                ],
+            ]
+        );
+
         register_rest_route($this->namespace, '/' . $this->rest_base . '/import-reset', [
             [
                 'methods' => \WP_REST_Server::EDITABLE,
@@ -184,6 +203,29 @@ class ImportExportController extends Wpfnl_REST_Controller
         $run_id = $request->get_param('run_id');
 
         return rest_ensure_response(Wpfnl_Import::get_status_payload(is_string($run_id) ? $run_id : ''));
+    }
+
+
+    /**
+     * Run the next chunk of the import the modal follows, then report on it.
+     *
+     * Polled by the import modal while it is open, so a run moves even on a host whose
+     * background jobs start late or not at all; the Action Scheduler job does the same work
+     * when the modal is closed, and a lock keeps the two from running at once.
+     *
+     * @param WP_REST_Request $request Request: `run_id`.
+     *
+     * @return \WP_REST_Response
+     * @since 3.13.12
+     */
+    public function continue_import( $request ) {
+        $importer = Wpfnl::$instance->import_funnel;
+
+        if ( ! $importer instanceof Wpfnl_Import ) {
+            $importer = new Wpfnl_Import();
+        }
+
+        return rest_ensure_response( $importer->continue_run( (string) $request->get_param( 'run_id' ) ) );
     }
 
 

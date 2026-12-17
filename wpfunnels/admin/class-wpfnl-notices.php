@@ -39,10 +39,6 @@ class Notice {
 		add_filter( 'wpfunnels/funnel_window_admin_localize', array( $this, 'notice_for_oxygen_builder_compatibility' ) );
         add_action( 'admin_head', array( $this,'hide_update_notice_on_builder' ), 1 );
 
-		wp_ajax_helper()->handle('wpfunnels-activate-plugin')
-			->with_callback([$this, 'activate_plugin'])
-			->with_validation($validations);
-
         wp_ajax_helper()->handle('delete_promotional_banner')
             ->with_callback([ $this, 'wpfnl_delete_promotional_banner' ])
             ->with_validation($validations);

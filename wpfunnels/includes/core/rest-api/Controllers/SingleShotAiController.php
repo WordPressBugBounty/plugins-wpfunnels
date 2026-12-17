@@ -61,6 +61,11 @@ class SingleShotAiController extends Wpfnl_REST_Controller {
 			);
 		}
 
+		// The user also needs assistant access (getwpf_ai_use, AI Access screen).
+		if ( class_exists( '\\GetWPF\\AICore\\Security\\Access' ) && ! \GetWPF\AICore\Security\Access::canUse() ) {
+			return \GetWPF\AICore\Security\Access::denied();
+		}
+
 		return true;
 	}
 

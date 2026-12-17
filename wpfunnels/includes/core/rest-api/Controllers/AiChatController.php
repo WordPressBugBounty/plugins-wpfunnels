@@ -74,6 +74,11 @@ class AiChatController extends Wpfnl_REST_Controller {
 			);
 		}
 
+		// The user also needs assistant access (getwpf_ai_use, AI Access screen).
+		if ( class_exists( '\\GetWPF\\AICore\\Security\\Access' ) && ! \GetWPF\AICore\Security\Access::canUse() ) {
+			return \GetWPF\AICore\Security\Access::denied();
+		}
+
 		return true;
 	}
 
@@ -229,6 +234,14 @@ class AiChatController extends Wpfnl_REST_Controller {
 			'mcp_supported'       => \WPFunnels\MCP\MCPInit::abilitiesApiAvailable(),
 			'providers'           => $state['providers'],
 		];
+
+		// Shared AI connection (getwpf/ai-core): shared/separate state, the
+		// plugins it is shared with, and older plugins still on their own.
+		foreach ( [ 'connection', 'shared_with', 'outdated_plugins', 'global_instructions', 'use_mail_mint_connection', 'mail_mint_available', 'core_ready' ] as $field ) {
+			if ( array_key_exists( $field, $state ) ) {
+				$settings[ $field ] = $state[ $field ];
+			}
+		}
 
 		// Flatten per-provider state into the keys the Connect modal binds to.
 		foreach ( $state['providers'] as $slug => $provider ) {
@@ -510,26 +523,12 @@ class AiChatController extends Wpfnl_REST_Controller {
 			return new WP_Error( 'not_found', __( 'Conversation not found.', 'wpfnl' ), [ 'status' => 404 ] );
 		}
 
-		$raw_messages = ConversationStore::getMessages( $id );
-		$messages     = [];
-
-		foreach ( $raw_messages as $msg ) {
-			$messages[] = [
-				'id'         => (int) $msg['id'],
-				'role'       => $msg['role'],
-				'content'    => ! empty( $msg['content'] ) ? json_decode( $msg['content'], true ) : null,
-				'meta'       => ! empty( $msg['meta'] ) ? json_decode( $msg['meta'], true ) : null,
-				'created_at' => $msg['created_at'],
-			];
-		}
-
 		return rest_ensure_response(
-			[
-				'success'      => true,
-				'conversation' => $conversation,
-				'messages'     => $messages,
-				'pending'      => AgentLoop::pendingForClient( $conversation['pending'] ),
-			]
+			[ 'success' => true ] + \WPFunnels\AI\CopilotHost::instance()->formatConversation(
+				$conversation,
+				ConversationStore::getMessages( $id ),
+				AgentLoop::pendingForClient( $conversation['pending'] )
+			)
 		);
 	}
 
@@ -652,7 +651,10 @@ class AiChatController extends Wpfnl_REST_Controller {
 		$approve     = (bool) $request->get_param( 'approve' );
 		$deny_reason = sanitize_text_field( (string) $request->get_param( 'deny_reason' ) );
 
-		$res = AgentLoop::confirm( $id, $user_id, $approve, $deny_reason );
+		$scope       = (string) $request->get_param( 'scope' );
+		$scope       = in_array( $scope, [ 'conversation', 'always' ], true ) ? $scope : 'once';
+
+		$res = AgentLoop::confirm( $id, $user_id, $approve, $deny_reason, $scope );
 		return rest_ensure_response( $res );
 	}
 

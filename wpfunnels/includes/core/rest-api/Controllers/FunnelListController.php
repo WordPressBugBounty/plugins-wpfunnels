@@ -765,6 +765,8 @@ class FunnelListController extends Wpfnl_REST_Controller
 			'editUrl'        => $is_trash ? '' : $this->get_edit_url($funnel_id),
 			'viewUrl'        => $is_trash ? '' : $this->get_view_url($funnel_id),
 			'viewDisabled'   => (bool) apply_filters('wpfunnels/disable_funnel_view_button', false, $funnel_id),
+			// Set by the AI assistant when it creates a funnel; cleared when a person saves it.
+			'ai_created'     => (bool) get_post_meta($funnel_id, '_getwpf_ai_created', true),
 		);
 	}
 

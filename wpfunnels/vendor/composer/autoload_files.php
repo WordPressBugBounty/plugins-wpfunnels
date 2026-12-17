@@ -7,6 +7,7 @@ $baseDir = dirname($vendorDir);
 
 return array(
     '7b11c4dc42b3b3023073cb14e519683c' => $vendorDir . '/ralouphie/getallheaders/src/getallheaders.php',
+    '983a7aa427fbde097cad55808de05ba5' => $vendorDir . '/getwpf/ai-core/bootstrap.php',
     'aed659f3655c497c30e044c41fa917c6' => $vendorDir . '/linno/telemetry/src/helpers.php',
     'db1766888a4f96ab813d6f6a38125eb9' => $vendorDir . '/philipnewcomer/wp-ajax-helper/src/functions.php',
     '42ecdafac508117107920039c80ecc5f' => $baseDir . '/includes/wpf-formatting-functions.php',

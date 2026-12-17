@@ -375,7 +375,7 @@ class Wpfnl
 	 */
     public function plugin_install_success() {
 
-		if ( ! current_user_can( 'manage_options' ) ) {
+		if ( ! current_user_can( 'manage_options' ) || ! current_user_can( 'activate_plugins' ) ) {
 			wp_send_json_error( array(
 				'message'	=> __('You are not authorize to activate plugins.', 'wpfnl')
 			) );
@@ -386,8 +386,16 @@ class Wpfnl
 			wp_send_json_error( $response_data );
 		}
 
+		$plugin_init = ( isset( $_POST['plugin_init'] ) && is_string( $_POST['plugin_init'] ) ) ? sanitize_text_field( wp_unslash( $_POST['plugin_init'] ) ) : '';
+
+		// Only WooCommerce is activated from here (Store Checkout), never any installed plugin.
+		if ( 'woocommerce/woocommerce.php' !== $plugin_init ) {
+			wp_send_json_error( array(
+				'message'	=> __('This plugin cannot be activated from here.', 'wpfnl')
+			) );
+		}
+
 		\wp_clean_plugins_cache();
-		$plugin_init = ( isset( $_POST['plugin_init'] ) ) ? esc_attr( $_POST['plugin_init'] ) : '';
 		$activate = \activate_plugin( $plugin_init, '', false, true );
 
 		if ( is_wp_error( $activate ) ) {

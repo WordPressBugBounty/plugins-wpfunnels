@@ -1,0 +1,7 @@
+[
+  {"id":"customer-lookup","plugin":"mail-mint","prompt":"Give me an overview of reg9@example.test: their orders and whether they're on any email list.","expect_tool_prefixes_all":["getwpf/","mail-mint/"],"expect_answer_contains_any":["order","list"]},
+  {"id":"funnel-buyers-not-opened","plugin":"mail-mint","prompt":"Which customers bought through my most recent funnel but did not open the latest campaign? Just give me the count and a few names.","expect_tool_prefixes_all":["wpfunnels/","mail-mint/"],"expect_answer_contains_any":["funnel","campaign"]},
+  {"id":"funnel-audit-with-email","plugin":"wpfunnels","prompt":"Audit my most recent funnel and tell me whether its buyers get any follow-up email in Mail Mint.","expect_tool_prefixes_all":["wpfunnels/","mail-mint/"],"expect_answer_contains_any":["funnel","email","automation","campaign"]},
+  {"id":"cross-report","plugin":"wpfunnels","prompt":"Report for this month: funnel revenue and how many new email contacts we got.","expect_tool_prefixes_all":["wpfunnels/","mail-mint/"],"expect_answer_contains_any":["revenue","contact"]},
+  {"id":"campaign-create-and-test","plugin":"mail-mint","prompt":"Draft a campaign to buyers of my most recent funnel thanking them, then offer to send me a test first.","expect_tool_prefixes_all":["mail-mint/"],"expect_answer_contains_any":["test"],"approve":false}
+]

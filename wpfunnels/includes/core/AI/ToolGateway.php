@@ -15,19 +15,13 @@ namespace WPFunnels\AI;
 
 defined( 'ABSPATH' ) || exit;
 
-use WPFunnels\MCP\AbilitiesRegistrar;
+use GetWPF\AICore\Agent\ToolGateway as CoreGateway;
 use WPFunnels\MCP\Helpers\MCPHelper;
 
 /**
  * Class ToolGateway
  */
 class ToolGateway {
-
-	/**
-	 * Cap on a single tool result fed back to the model — protects the
-	 * context window from a massive response payload.
-	 */
-	private const RESULT_CHAR_LIMIT = 12000;
 
 	/**
 	 * Tools the loop never auto-executes; the user must approve in the UI.
@@ -38,9 +32,8 @@ class ToolGateway {
 		'wpfunnels/assign-products-to-step',
 		'wpfunnels/update-global-settings',
 		'wpfunnels/configure-store-checkout',
-		'wpfunnels/set-store-checkout-conditions',
 		'wpfunnels/declare-winner',
-		'wpfunnels/set-automation-status',
+		'wpfunnels/toggle-legacy-automation',
 		'wpfunnels/upsert-automation',
 	];
 
@@ -84,49 +77,28 @@ class ToolGateway {
 	];
 
 	/**
-	 * Normalized tool definitions the current user may call.
+	 * Normalized tool definitions the current user may call (ai-core gateway).
 	 *
 	 * @return array [ {name, label, description, input_schema, destructive, annotations} ]
 	 */
 	public static function toolDefinitions() {
-		$definitions = [];
-
-		if ( function_exists( 'wp_get_abilities' ) ) {
-			foreach ( wp_get_abilities() as $ability ) {
-				$name = $ability->get_name();
-				if ( ! str_starts_with( $name, 'wpfunnels/' ) ) {
-					continue;
-				}
-				if ( true !== $ability->check_permissions( [] ) ) {
-					continue;
-				}
-
-				$schema        = $ability->get_input_schema();
-				$annotations   = $ability->get_meta_item( 'annotations', [] );
-				$definitions[] = [
-					'name'         => $name,
-					'label'        => $ability->get_label(),
-					'description'  => $ability->get_description(),
-					'input_schema' => ! empty( $schema ) ? AbilitiesRegistrar::normalizeSchema( $schema ) : [ 'type' => 'object', 'properties' => new \stdClass() ],
-					'destructive'  => is_array( $annotations ) && ! empty( $annotations['destructive'] ),
-					'annotations'  => is_array( $annotations ) ? array_keys( array_filter( $annotations ) ) : [],
-				];
-			}
-		} else {
-			// Fallback to definitions array when core Abilities API functions are missing or stubbed.
-			foreach ( AbilitiesRegistrar::getPublicDefinitions() as $name => $def ) {
-				$definitions[] = [
-					'name'         => $name,
-					'label'        => isset( $def['label'] ) ? $def['label'] : $name,
-					'description'  => isset( $def['description'] ) ? $def['description'] : '',
-					'input_schema' => isset( $def['input_schema'] ) ? $def['input_schema'] : [ 'type' => 'object', 'properties' => new \stdClass() ],
-					'destructive'  => ! empty( $def['destructive'] ),
-					'annotations'  => isset( $def['annotations'] ) ? $def['annotations'] : [],
-				];
-			}
+		if ( ! class_exists( CoreGateway::class ) ) {
+			return [];
 		}
+		return CoreGateway::definitions( CopilotHost::instance() );
+	}
 
-		return $definitions;
+	/**
+	 * Names of the tools that always need user approval.
+	 *
+	 * Exposed so tests can assert every entry is a registered ability: a stale
+	 * name here silently stops protecting the tool it used to point at.
+	 *
+	 * @return string[]
+	 * @since 3.13.11
+	 */
+	public static function alwaysConfirmTools() {
+		return self::ALWAYS_CONFIRM;
 	}
 
 	/**
@@ -136,111 +108,28 @@ class ToolGateway {
 	 * @return bool
 	 */
 	public static function requiresConfirmation( $tool_name ) {
-		if ( in_array( $tool_name, self::ALWAYS_CONFIRM, true ) ) {
+		if ( ! class_exists( CoreGateway::class ) ) {
 			return true;
 		}
-
-		if ( function_exists( 'wp_get_ability' ) ) {
-			$ability = wp_get_ability( $tool_name );
-			if ( $ability ) {
-				$annotations = $ability->get_meta_item( 'annotations', [] );
-				return is_array( $annotations ) && ! empty( $annotations['destructive'] );
-			}
-		}
-
-		$public = AbilitiesRegistrar::getPublicDefinitions();
-		if ( isset( $public[ $tool_name ] ) ) {
-			return ! empty( $public[ $tool_name ]['destructive'] );
-		}
-
-		return true;
+		return CoreGateway::requiresConfirmation( CopilotHost::instance(), (string) $tool_name );
 	}
 
 	/**
-	 * Execute a tool as the current user. Returns a JSON string content payload
-	 * and an error flag.
+	 * Execute a tool as the current user, as the copilot client of the tool
+	 * policy. Returns a JSON string content payload and an error flag.
 	 *
 	 * @param string $tool_name Ability name.
 	 * @param array  $arguments Tool input.
 	 * @return array{content: string, is_error: bool}
 	 */
 	public static function executeTool( $tool_name, $arguments = [] ) {
-		$arguments = is_array( $arguments ) ? $arguments : [];
-
-		if ( function_exists( 'wp_get_ability' ) ) {
-			$ability = wp_get_ability( $tool_name );
-			if ( ! $ability || ! str_starts_with( $tool_name, 'wpfunnels/' ) ) {
-				do_action( 'wpfnl_ai_tool_failed', $tool_name, 'unknown_tool' );
-				return [
-					'content'  => sprintf( 'Unknown tool "%s".', $tool_name ),
-					'is_error' => true,
-				];
-			}
-			$result = $ability->execute( $arguments );
-		} else {
-			$public = AbilitiesRegistrar::getPublicDefinitions();
-			if ( ! isset( $public[ $tool_name ] ) ) {
-				return [
-					'content'  => sprintf( 'Unknown tool "%s".', $tool_name ),
-					'is_error' => true,
-				];
-			}
-
-			$all_defs = AbilitiesRegistrar::getDefinitions();
-			if ( ! isset( $all_defs[ $tool_name ]['execute_callback'] ) ) {
-				return [
-					'content'  => sprintf( 'Execution callback missing for tool "%s".', $tool_name ),
-					'is_error' => true,
-				];
-			}
-
-			try {
-				$result = call_user_func( $all_defs[ $tool_name ]['execute_callback'], $arguments );
-			} catch ( \Throwable $e ) {
-				$result = new \WP_Error( 'tool_exception', $e->getMessage() );
-			}
-		}
-
-		if ( is_wp_error( $result ) ) {
-			/**
-			 * Fires when a copilot tool call fails (the counterpart of
-			 * `wpfnl_ai_tool_executed`).
-			 *
-			 * @since 3.14.0
-			 *
-			 * @param string $tool_name  Ability name.
-			 * @param string $error_code WP_Error code.
-			 */
-			do_action( 'wpfnl_ai_tool_failed', $tool_name, $result->get_error_code() );
-
+		if ( ! class_exists( CoreGateway::class ) ) {
 			return [
-				'content'  => wp_json_encode(
-					[
-						'error'   => $result->get_error_code(),
-						'message' => $result->get_error_message(),
-						'data'    => $result->get_error_data(),
-					]
-				),
+				'content'  => 'The AI module is not loaded.',
 				'is_error' => true,
 			];
 		}
-
-		$encoded = wp_json_encode( $result );
-		if ( false === $encoded ) {
-			$encoded = '"<unencodable result>"';
-		}
-
-		if ( strlen( $encoded ) > self::RESULT_CHAR_LIMIT ) {
-			$encoded = substr( $encoded, 0, self::RESULT_CHAR_LIMIT )
-				. '"...[truncated — narrow the query with filters or smaller per_page]"';
-		}
-
-		do_action( 'wpfnl_ai_tool_executed', $tool_name, $arguments, $result );
-
-		return [
-			'content'  => $encoded,
-			'is_error' => false,
-		];
+		return CoreGateway::execute( CopilotHost::instance(), (string) $tool_name, is_array( $arguments ) ? $arguments : [] );
 	}
 
 	/**

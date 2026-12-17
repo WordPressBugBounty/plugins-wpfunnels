@@ -3,9 +3,9 @@ Contributors: coderexltd, getwpfunnels, coderexco
 Donate link: https://getwpfunnels.com/
 Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel builder, one click upsell
 Requires at least: 6.1
-Tested up to:  7.1
+Tested up to:  7.2
 Requires PHP: 7.4
-Stable tag: 3.13.11
+Stable tag: 3.13.12
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -576,6 +576,17 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.12 (2026-12-17) =
+- Fixed: Funnel managers can no longer delete, unpublish or read the title of posts that are not funnel steps through funnel AJAX actions. Reported by Amine Alkihal (r0g18).
+- Fixed: Rolling WPFunnels back to an older version is now restricted to users who can update plugins. Reported by Amine Alkihal (r0g18).
+- Fixed: Funnel managers can no longer activate arbitrary installed plugins through the plugin activation AJAX action. Reported by Amine Alkihal (r0g18).
+- Fixed: Offer button forms no longer allow shortcode injection through the order key.
+- Fixed: Store checkout condition product search no longer fails.
+- Fixed: Funnel canvas edits are kept when a save fails.
+- Fixed: Order bump settings no longer fail to save or crash.
+- Fixed: Funnel import now handles large funnels in chunks and recovers from failures.
+- Improved: Redesigned AI Assistant and MCP settings screens.
+
 = 3.13.11 (2026-12-07) =
 - Fixed: Opt-in usage tracking no longer sends an event for every funnel order. Leftover events queued by older versions are now cleared.
 - Improved: Opt-in usage tracking now counts a funnel order only after payment is confirmed, so failed payments and bot checkouts are no longer counted.

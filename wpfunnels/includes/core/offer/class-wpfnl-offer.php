@@ -540,6 +540,17 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
         $offer_type         = get_post_meta( $step_id, '_step_type', true );
         $order_id = ( isset( $_GET['wpfnl-order'] ) ) ? intval( $_GET['wpfnl-order'] ) : 0;
         $order_key = ( isset( $_GET['wpfnl-key'] ) ) ? sanitize_text_field( wp_unslash( $_GET['wpfnl-key'] ) ) : '';
+
+        // The order id and key come from the URL. Keep them only when the key
+        // belongs to that order, so arbitrary request text never reaches the page.
+        if ( $order_id && ! Wpfnl_functions::is_valid_order_owner( wc_get_order( $order_id ), $order_key ) ) {
+            $order_id  = 0;
+            $order_key = '';
+        }
+        if ( ! $order_id ) {
+            $order_key = '';
+        }
+
         $offer_product              = self::get_offer_product_data( $step_id, '', '', $order_id );
         $quantity                   = 0;
         $product_id                 = '';
@@ -589,11 +600,11 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
 
                         <form name="checkout" method="post" class="checkout woocommerce-checkout rex-checkoutify-checkout-form" action="<?php echo esc_url( wc_get_checkout_url() ); ?>" enctype="multipart/form-data" style="display: none">
                             <input type="hidden" name="wpfnl_offer_page" value="yes"/>
-                            <input type="hidden" name="wpfnl_step_id" value="<?php echo $step_id;?>"/>
-                            <input type="hidden" name="wpfnl_funnel_id" value="<?php echo $funnel_id;?>"/>
-                            <input type="hidden" name="wpfnl_offer_type" value="<?php echo $offer_type;?>"/>
-                            <input type="hidden" name="wpfnl_parent_order_id" value="<?php echo $order_id;?>"/>
-                            <input type="hidden" name="wpfnl_parent_order_key" value="<?php echo $order_key;?>"/>
+                            <input type="hidden" name="wpfnl_step_id" value="<?php echo esc_attr( $step_id ); ?>"/>
+                            <input type="hidden" name="wpfnl_funnel_id" value="<?php echo esc_attr( $funnel_id ); ?>"/>
+                            <input type="hidden" name="wpfnl_offer_type" value="<?php echo esc_attr( $offer_type ); ?>"/>
+                            <input type="hidden" name="wpfnl_parent_order_id" value="<?php echo esc_attr( $order_id ); ?>"/>
+                            <input type="hidden" name="wpfnl_parent_order_key" value="<?php echo esc_attr( $order_key ); ?>"/>
                         <?php
                         // Get checkout object
                         $checkout = WC()->checkout();
@@ -601,7 +612,7 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
                         woocommerce_form_field( 'billing_country', $checkout->get_checkout_fields()['billing']['billing_country'], $checkout->get_value( 'billing_country' ) );
                         woocommerce_checkout_payment();
                         ?>
-                        <form>
+                        </form>
                     </div>
                 </div>
             </div>

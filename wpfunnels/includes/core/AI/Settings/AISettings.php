@@ -1,10 +1,15 @@
 <?php
 /**
- * AISettings — storage for AI provider connections.
+ * AISettings — WPFunnels' view of the shared AI settings in ai-core.
  *
- * API keys are encrypted at rest (AES-256-CBC, key derived from the site's auth
- * salts) and are never returned to the frontend after save — only a masked tail
- * for display.
+ * Since ai-core, the AI connection is stored once per site in
+ * `getwpf_ai_settings` (getwpf/ai-core) and can be shared with Mail Mint or
+ * kept separate. This class keeps WPFunnels' original static API so existing
+ * callers (REST controllers, settings screen, MCP tools, agent loop) work
+ * unchanged; every method reads or writes WPFunnels' profile in ai-core.
+ *
+ * The old `_wpfnl_ai_settings` option is no longer written. ai-core migrates
+ * it once and leaves it untouched so a downgrade keeps working.
  *
  * @package WPFunnels\AI
  * @since 3.13.0
@@ -14,114 +19,29 @@ namespace WPFunnels\AI\Settings;
 
 defined( 'ABSPATH' ) || exit;
 
+use GetWPF\AICore\Providers\Models;
+use GetWPF\AICore\Rest\SettingsController;
+use GetWPF\AICore\Settings\Settings;
+
 /**
  * Class AISettings
  */
 class AISettings {
 
 	/**
-	 * Option holding the whole AI settings array.
+	 * Slug WPFunnels is registered under in ai-core.
+	 */
+	public const PLUGIN = 'wpfunnels';
+
+	/**
+	 * Legacy option, read once by ai-core's migration.
 	 */
 	public const OPTION_KEY = '_wpfnl_ai_settings';
 
-	/**
-	 * Supported providers.
-	 */
-	public const PROVIDERS = [ 'anthropic', 'openai', 'gemini', 'wordpress_ai' ];
-
-	/**
-	 * Providers that need an API key. wordpress_ai uses the site-level WP AI Services.
-	 */
-	public const REQUIRES_KEY = [ 'anthropic', 'openai', 'gemini' ];
-
-	/**
-	 * Default model per provider.
-	 */
-	public const DEFAULT_MODELS = [
-		'anthropic'    => 'claude-opus-4-8',
-		'openai'       => 'gpt-4o',
-		'gemini'       => 'gemini-2.0-flash',
-		'wordpress_ai' => 'auto',
-	];
-
-	/**
-	 * Selectable models per provider, shown in the settings UI dropdown.
-	 * The first item is the default.
-	 */
-	public const MODEL_LISTS = [
-		'anthropic'    => [
-			[
-				'id'    => 'claude-opus-4-8',
-				'label' => 'Claude Opus 4.8 (Default)',
-			],
-			[
-				'id'    => 'claude-sonnet-4-6',
-				'label' => 'Claude Sonnet 4.6',
-			],
-			[
-				'id'    => 'claude-haiku-4-5-20251001',
-				'label' => 'Claude Haiku 4.5',
-			],
-			[
-				'id'    => 'claude-fable-5',
-				'label' => 'Claude Fable 5',
-			],
-			[
-				'id'    => 'claude-opus-4-6',
-				'label' => 'Claude Opus 4.6',
-			],
-		],
-		'openai'       => [
-			[
-				'id'    => 'gpt-4o',
-				'label' => 'GPT-4o (Default)',
-			],
-			[
-				'id'    => 'gpt-4o-mini',
-				'label' => 'GPT-4o Mini',
-			],
-			[
-				'id'    => 'gpt-4.1',
-				'label' => 'GPT-4.1',
-			],
-			[
-				'id'    => 'gpt-4.1-mini',
-				'label' => 'GPT-4.1 Mini',
-			],
-			[
-				'id'    => 'o4-mini',
-				'label' => 'o4 Mini',
-			],
-			[
-				'id'    => 'o3',
-				'label' => 'o3',
-			],
-		],
-		'gemini'       => [
-			[
-				'id'    => 'gemini-2.0-flash',
-				'label' => 'Gemini 2.0 Flash (Default)',
-			],
-			[
-				'id'    => 'gemini-2.5-flash',
-				'label' => 'Gemini 2.5 Flash',
-			],
-			[
-				'id'    => 'gemini-2.5-pro',
-				'label' => 'Gemini 2.5 Pro',
-			],
-			[
-				'id'    => 'gemini-2.5-flash-lite',
-				'label' => 'Gemini 2.5 Flash Lite',
-			],
-		],
-		'wordpress_ai' => [
-			[
-				'id'    => 'auto',
-				'label' => 'WordPress Default Model',
-			],
-		],
-	];
+	public const PROVIDERS      = Models::PROVIDERS;
+	public const REQUIRES_KEY   = Models::REQUIRES_KEY;
+	public const DEFAULT_MODELS = Models::DEFAULT_MODELS;
+	public const MODEL_LISTS    = Models::MODEL_LISTS;
 
 	/**
 	 * Legacy plaintext key options written by WPFunnels Pro 2.6–2.8.
@@ -134,295 +54,279 @@ class AISettings {
 	];
 
 	/**
-	 * Raw settings array (keys stay encrypted).
+	 * Whether ai-core has booted (its classes exist from plugins_loaded:1).
+	 *
+	 * @return bool
+	 * @since 3.13.11
+	 */
+	public static function coreReady() {
+		return class_exists( Settings::class );
+	}
+
+	/**
+	 * WPFunnels' connection profile: shared, or its own separate one.
+	 *
+	 * @return \GetWPF\AICore\Settings\Profile|null
+	 * @since 3.13.11
+	 */
+	public static function profile() {
+		return self::coreReady() ? Settings::profileFor( self::PLUGIN ) : null;
+	}
+
+	/**
+	 * Legacy-shaped settings array, for code that still reads it.
 	 *
 	 * @return array
 	 */
 	public static function all() {
-		$settings = get_option( self::OPTION_KEY, [] );
-		return is_array( $settings ) ? $settings : [];
+		$profile = self::profile();
+		if ( ! $profile ) {
+			return [];
+		}
+		return [
+			'enabled'                  => self::isEnabled(),
+			'active_provider'          => $profile->getActiveProvider(),
+			'custom_instructions'      => self::pluginInstructions(),
+			'use_mail_mint_connection' => self::usesMailMintConnection(),
+		];
 	}
 
 	/**
-	 * Currently active provider, or '' when nothing usable is connected.
+	 * Active provider slug, or '' when none is usable.
 	 *
 	 * @return string
 	 */
 	public static function getActiveProvider() {
-		$settings = self::all();
-		$active   = isset( $settings['active_provider'] ) ? $settings['active_provider'] : '';
-		return in_array( $active, self::PROVIDERS, true ) && self::isConnected( $active ) ? $active : '';
+		$profile = self::profile();
+		return $profile ? $profile->getActiveProvider() : '';
 	}
 
 	/**
-	 * Master on/off switch. Disabled by default — the admin opts in explicitly.
-	 * Toggling off leaves provider connections untouched so they survive a later
-	 * re-enable.
+	 * Assistant on/off for WPFunnels: the site-wide AI switch and WPFunnels'
+	 * own switch must both be on.
 	 *
 	 * @return bool
 	 */
 	public static function isEnabled() {
-		$settings = self::all();
-		return ! empty( $settings['enabled'] );
+		return self::coreReady() && Settings::isPluginEnabled( self::PLUGIN );
 	}
 
 	/**
-	 * Set the master switch.
+	 * Turning WPFunnels' assistant on also turns the site-wide AI switch on.
+	 * Turning it off affects WPFunnels only, never Mail Mint.
 	 *
-	 * @param bool $enabled Enabled state.
+	 * @param bool $enabled On/off.
 	 * @return void
 	 */
 	public static function setEnabled( $enabled ) {
-		$settings            = self::all();
-		$settings['enabled'] = (bool) $enabled;
-		update_option( self::OPTION_KEY, $settings, false );
+		if ( ! self::coreReady() ) {
+			return;
+		}
+		Settings::updatePluginConfig( self::PLUGIN, [ 'enabled' => (bool) $enabled ] );
+		if ( $enabled && ! Settings::isEnabled() ) {
+			Settings::setEnabled( true );
+		}
 	}
 
 	/**
-	 * Whether a provider has a usable connection.
+	 * Whether a provider is connected in WPFunnels' profile.
 	 *
 	 * @param string $provider Provider slug.
 	 * @return bool
 	 */
 	public static function isConnected( $provider ) {
-		$settings = self::all();
-		if ( in_array( $provider, self::REQUIRES_KEY, true ) ) {
-			return ! empty( $settings['providers'][ $provider ]['key'] );
-		}
-		// wordpress_ai is "connected" when explicitly activated (no key required).
-		return ! empty( $settings['providers'][ $provider ]['connected'] );
+		$profile = self::profile();
+		return $profile ? $profile->isConnected( (string) $provider ) : false;
 	}
 
 	/**
-	 * Stored model for a provider, falling back to the default.
+	 * Model for a provider (retired models remapped).
 	 *
 	 * @param string $provider Provider slug.
 	 * @return string
 	 */
 	public static function getModel( $provider ) {
-		$settings = self::all();
-		$model    = isset( $settings['providers'][ $provider ]['model'] ) ? $settings['providers'][ $provider ]['model'] : '';
-		if ( is_string( $model ) && '' !== $model ) {
-			return $model;
-		}
-		return isset( self::DEFAULT_MODELS[ $provider ] ) ? self::DEFAULT_MODELS[ $provider ] : '';
+		$profile = self::profile();
+		return $profile ? $profile->getModel( (string) $provider ) : '';
 	}
 
 	/**
-	 * Decrypted API key for a provider, or '' when not connected / no key needed.
+	 * Plain API key, or '' when not connected / no key needed.
 	 *
 	 * @param string $provider Provider slug.
 	 * @return string
 	 */
 	public static function getApiKey( $provider ) {
-		if ( ! in_array( $provider, self::REQUIRES_KEY, true ) ) {
-			return '';
-		}
-		$settings = self::all();
-		$stored   = isset( $settings['providers'][ $provider ]['key'] ) ? $settings['providers'][ $provider ]['key'] : '';
-		return is_string( $stored ) && '' !== $stored ? self::decrypt( $stored ) : '';
+		$profile = self::profile();
+		return $profile ? $profile->getApiKey( (string) $provider ) : '';
 	}
 
 	/**
-	 * Custom instructions injected into every system prompt.
+	 * Instructions injected into every system prompt: the site-wide
+	 * instructions first, then WPFunnels' own.
 	 *
 	 * @return string
 	 */
 	public static function getCustomInstructions() {
-		$settings = self::all();
-		$text     = isset( $settings['custom_instructions'] ) ? $settings['custom_instructions'] : '';
-		return is_string( $text ) ? $text : '';
+		return self::coreReady() ? Settings::instructionsFor( self::PLUGIN ) : '';
 	}
 
 	/**
-	 * Save custom instructions.
+	 * Save WPFunnels' own instructions.
 	 *
-	 * @param string $text Instruction text.
+	 * @param string $text Instructions.
 	 * @return void
 	 */
 	public static function saveCustomInstructions( $text ) {
-		$settings                        = self::all();
-		$settings['custom_instructions'] = sanitize_textarea_field( $text );
-		update_option( self::OPTION_KEY, $settings, false );
+		if ( self::coreReady() ) {
+			Settings::updatePluginConfig( self::PLUGIN, [ 'instructions' => sanitize_textarea_field( (string) $text ) ] );
+		}
 	}
 
 	/**
-	 * Whether the site opted into borrowing Mail Mint's AI connection.
-	 *
-	 * Credentials are never copied — AIInit delegates the call to Mail Mint's
-	 * own provider adapter when this is on.
+	 * Whether WPFunnels shares its AI connection (with Mail Mint and any
+	 * other ai-core plugin). Kept for backward compatibility: the old
+	 * "use Mail Mint's connection" switch now means "use the shared one".
 	 *
 	 * @return bool
 	 */
 	public static function usesMailMintConnection() {
-		$settings = self::all();
-		return ! empty( $settings['use_mail_mint_connection'] );
+		return self::coreReady() && ! Settings::usesSeparateProfile( self::PLUGIN );
 	}
 
 	/**
-	 * Opt in/out of Mail Mint's shared AI connection.
+	 * Use the shared connection (true) or a separate one (false).
 	 *
-	 * @param bool $use Whether to delegate to Mail Mint.
+	 * @param bool $use Shared or separate.
 	 * @return void
 	 */
 	public static function setUsesMailMintConnection( $use ) {
-		$settings                             = self::all();
-		$settings['use_mail_mint_connection'] = (bool) $use;
-		if ( $settings['use_mail_mint_connection'] ) {
-			$settings['enabled'] = true;
+		if ( self::coreReady() ) {
+			Settings::updatePluginConfig( self::PLUGIN, [ 'profile' => $use ? Settings::SHARED : 'own' ] );
 		}
-		update_option( self::OPTION_KEY, $settings, false );
 	}
 
 	/**
-	 * Store a provider connection (key encrypted) and mark it active.
-	 * For wordpress_ai the API key is ignored — only availability matters.
+	 * Store a provider connection in WPFunnels' profile and make it active.
 	 *
 	 * @param string $provider Provider slug.
-	 * @param string $api_key  Plaintext API key.
-	 * @param string $model    Optional model id.
+	 * @param string $api_key  Plain key ('' for WordPress AI).
+	 * @param string $model    Model ('' = default).
 	 * @return true|\WP_Error
 	 */
 	public static function connect( $provider, $api_key, $model = '' ) {
-		if ( ! in_array( $provider, self::PROVIDERS, true ) ) {
-			return new \WP_Error( 'invalid_provider', __( 'Unknown AI provider.', 'wpfnl' ) );
+		$profile = self::profile();
+		if ( ! $profile ) {
+			return new \WP_Error( 'ai_core_missing', __( 'The AI module is not loaded.', 'wpfnl' ) );
 		}
-
-		$settings = self::all();
-		$model    = '' !== $model ? sanitize_text_field( $model ) : self::DEFAULT_MODELS[ $provider ];
-
-		if ( ! in_array( $provider, self::REQUIRES_KEY, true ) ) {
-			// wordpress_ai — no key storage.
-			$settings['providers'][ $provider ] = [
-				'connected' => true,
-				'model'     => $model,
-			];
-		} else {
-			$encrypted = self::encrypt( $api_key );
-			if ( '' === $encrypted ) {
-				return new \WP_Error(
-					'encryption_failed',
-					__( 'Could not encrypt the API key (openssl unavailable).', 'wpfnl' )
-				);
-			}
-			$settings['providers'][ $provider ] = [
-				'key'   => $encrypted,
-				'model' => $model,
-			];
+		$result = $profile->connect( (string) $provider, (string) $api_key, sanitize_text_field( (string) $model ) );
+		if ( true !== $result ) {
+			return $result;
 		}
-
-		$settings['active_provider'] = $provider;
-		// Connecting a provider opts the admin into the feature.
-		$settings['enabled'] = true;
-		update_option( self::OPTION_KEY, $settings, false );
+		Settings::saveProfile( $profile );
+		self::setEnabled( true );
 		return true;
 	}
 
 	/**
-	 * Remove a provider connection, promoting another connected provider if the
-	 * removed one was active.
+	 * Remove a provider from WPFunnels' profile.
 	 *
 	 * @param string $provider Provider slug.
 	 * @return void
 	 */
 	public static function disconnect( $provider ) {
-		$settings = self::all();
-		unset( $settings['providers'][ $provider ] );
-		update_option( self::OPTION_KEY, $settings, false );
-
-		if ( ( isset( $settings['active_provider'] ) ? $settings['active_provider'] : '' ) !== $provider ) {
-			return;
+		$profile = self::profile();
+		if ( $profile ) {
+			$profile->disconnect( (string) $provider );
+			Settings::saveProfile( $profile );
 		}
-
-		$settings['active_provider'] = '';
-		foreach ( self::PROVIDERS as $candidate ) {
-			if ( self::isConnected( $candidate ) ) {
-				$settings['active_provider'] = $candidate;
-				break;
-			}
-		}
-		update_option( self::OPTION_KEY, $settings, false );
 	}
 
 	/**
-	 * Switch the active provider. Only connected providers can be activated.
+	 * Make a connected provider active.
 	 *
 	 * @param string $provider Provider slug.
 	 * @return bool
 	 */
 	public static function setActiveProvider( $provider ) {
-		if ( ! self::isConnected( $provider ) ) {
+		$profile = self::profile();
+		if ( ! $profile || ! $profile->setActiveProvider( (string) $provider ) ) {
 			return false;
 		}
-		$settings                    = self::all();
-		$settings['active_provider'] = $provider;
-		$settings['enabled']         = true;
-		update_option( self::OPTION_KEY, $settings, false );
+		Settings::saveProfile( $profile );
+		self::setEnabled( true );
 		return true;
 	}
 
 	/**
-	 * Update the stored model for a connected provider without re-entering the key.
+	 * Change the model of a connected provider.
 	 *
 	 * @param string $provider Provider slug.
 	 * @param string $model    Model id.
 	 * @return bool
 	 */
 	public static function updateModel( $provider, $model ) {
-		if ( ! self::isConnected( $provider ) ) {
+		$profile = self::profile();
+		if ( ! $profile || ! $profile->isConnected( (string) $provider ) || ! $profile->updateModel( (string) $provider, sanitize_text_field( (string) $model ) ) ) {
 			return false;
 		}
-		$settings = self::all();
-		$settings['providers'][ $provider ]['model'] = sanitize_text_field( $model );
-		update_option( self::OPTION_KEY, $settings, false );
+		Settings::saveProfile( $profile );
 		return true;
 	}
 
 	/**
-	 * Frontend-safe view: connection status + masked key tail per provider.
-	 * Never exposes a decrypted key.
+	 * Frontend-safe view: connection status + masked key tail per provider,
+	 * plus whether the connection is shared and with which plugins.
 	 *
 	 * @return array
 	 */
 	public static function publicState() {
-		$providers = [];
-		foreach ( self::PROVIDERS as $provider ) {
-			$key                    = self::getApiKey( $provider );
-			$providers[ $provider ] = [
-				'connected'    => self::isConnected( $provider ),
-				'masked_key'   => ( '' !== $key ) ? '••••' . substr( $key, -4 ) : '',
-				'model'        => self::getModel( $provider ),
-				'model_list'   => isset( self::MODEL_LISTS[ $provider ] ) ? self::MODEL_LISTS[ $provider ] : [],
-				'requires_key' => in_array( $provider, self::REQUIRES_KEY, true ),
+		$profile = self::profile();
+		if ( ! $profile ) {
+			return [
+				'enabled'                  => false,
+				'active_provider'          => '',
+				'providers'                => [],
+				'custom_instructions'      => '',
+				'connection'               => 'shared',
+				'shared_with'              => [],
+				'use_mail_mint_connection' => true,
+				'mail_mint_available'      => false,
+				'core_ready'               => false,
 			];
 		}
 
+		$state   = $profile->publicState();
+		$plugins = SettingsController::plugins();
+		unset( $plugins[ self::PLUGIN ] );
+
 		return [
 			'enabled'                  => self::isEnabled(),
-			'active_provider'          => self::getActiveProvider(),
-			'providers'                => $providers,
-			'custom_instructions'      => self::getCustomInstructions(),
+			'active_provider'          => $state['active_provider'],
+			'providers'                => $state['providers'],
+			'custom_instructions'      => self::pluginInstructions(),
+			'global_instructions'      => Settings::globalInstructions(),
+			'connection'               => Settings::usesSeparateProfile( self::PLUGIN ) ? 'own' : 'shared',
+			'shared_with'              => array_values( $plugins ),
+			'outdated_plugins'         => method_exists( SettingsController::class, 'outdatedPlugins' ) ? SettingsController::outdatedPlugins() : [],
 			'use_mail_mint_connection' => self::usesMailMintConnection(),
-			'mail_mint_available'      => class_exists( '\Mint\MRM\Internal\AI\AIInit' ),
+			'mail_mint_available'      => isset( SettingsController::plugins()['mail-mint'] ),
+			'killed'                   => method_exists( Settings::class, 'isKilled' ) && Settings::isKilled(),
+			'killed_by_constant'       => method_exists( Settings::class, 'killedByConstant' ) && Settings::killedByConstant(),
+			'core_ready'               => true,
 		];
 	}
 
-	// -------------------------------------------------------------------------
-	// Legacy migration
-	// -------------------------------------------------------------------------
-
 	/**
-	 * Migrate the plaintext API keys written by WPFunnels Pro 2.6–2.8 into the
-	 * encrypted store, then delete the plaintext options.
+	 * Move the plaintext API keys written by WPFunnels Pro 2.6–2.8 into
+	 * WPFunnels' encrypted profile, then delete the plaintext options.
 	 *
-	 * Idempotent: a `legacy_migrated` flag stops it from running twice, and it
-	 * never overwrites a connection that already exists here.
+	 * Never overwrites a provider that is already connected.
 	 *
-	 * @return bool True when a migration ran.
+	 * @return bool True when a key was migrated.
 	 */
 	public static function migrateLegacyKeys() {
-		$settings = self::all();
-		if ( ! empty( $settings['legacy_migrated'] ) ) {
+		if ( ! self::coreReady() ) {
 			return false;
 		}
 
@@ -433,9 +337,7 @@ class AISettings {
 
 			if ( is_string( $legacy_key ) && '' !== trim( $legacy_key ) && ! self::isConnected( $provider ) ) {
 				$legacy_model = get_option( '_wpfunnels_ai_' . $provider . '_text_model', '' );
-				$result       = self::connect( $provider, trim( $legacy_key ), is_string( $legacy_model ) ? $legacy_model : '' );
-
-				if ( true === $result ) {
+				if ( true === self::connect( $provider, trim( $legacy_key ), is_string( $legacy_model ) ? $legacy_model : '' ) ) {
 					$migrated = true;
 					// The legacy enable flag decides whether the feature stays on.
 					self::setEnabled( (bool) get_option( '_wpfunnels_ai_enabled', false ) );
@@ -443,75 +345,26 @@ class AISettings {
 			}
 
 			// Plaintext keys must not survive the migration, migrated or not.
-			delete_option( $option_name );
+			if ( false !== get_option( $option_name, false ) ) {
+				delete_option( $option_name );
+			}
 		}
 
 		// Carry the legacy active provider over when it is usable.
 		$legacy_provider = get_option( '_wpfunnels_ai_provider', '' );
-		if ( is_string( $legacy_provider ) && self::isConnected( $legacy_provider ) ) {
+		if ( $migrated && is_string( $legacy_provider ) && self::isConnected( $legacy_provider ) ) {
 			self::setActiveProvider( $legacy_provider );
 		}
-
-		$settings                    = self::all();
-		$settings['legacy_migrated'] = true;
-		update_option( self::OPTION_KEY, $settings, false );
 
 		return $migrated;
 	}
 
-	// -------------------------------------------------------------------------
-	// Crypto
-	// -------------------------------------------------------------------------
-
 	/**
-	 * Derive the encryption key from the site's auth salts.
+	 * WPFunnels' own instructions (without the site-wide ones).
 	 *
-	 * @return string Raw 32-byte key.
+	 * @return string
 	 */
-	private static function encryptionKey() {
-		$salt = ( defined( 'AUTH_KEY' ) ? AUTH_KEY : '' ) . ( defined( 'SECURE_AUTH_KEY' ) ? SECURE_AUTH_KEY : '' );
-		if ( '' === $salt ) {
-			$salt = wp_salt( 'auth' );
-		}
-		return hash( 'sha256', 'wpfunnels-ai|' . $salt, true );
-	}
-
-	/**
-	 * Encrypt a plaintext value.
-	 *
-	 * @param string $plaintext Value to encrypt.
-	 * @return string Base64 of IV + ciphertext, or '' on failure.
-	 */
-	private static function encrypt( $plaintext ) {
-		if ( '' === $plaintext || ! function_exists( 'openssl_encrypt' ) ) {
-			return '';
-		}
-		$iv     = random_bytes( 16 );
-		$cipher = openssl_encrypt( $plaintext, 'aes-256-cbc', self::encryptionKey(), OPENSSL_RAW_DATA, $iv );
-		return false === $cipher ? '' : base64_encode( $iv . $cipher ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_encode
-	}
-
-	/**
-	 * Decrypt a stored value.
-	 *
-	 * @param string $stored Base64 of IV + ciphertext.
-	 * @return string Plaintext, or '' on failure.
-	 */
-	private static function decrypt( $stored ) {
-		if ( '' === $stored || ! function_exists( 'openssl_decrypt' ) ) {
-			return '';
-		}
-		$raw = base64_decode( $stored, true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode
-		if ( false === $raw || strlen( $raw ) <= 16 ) {
-			return '';
-		}
-		$plain = openssl_decrypt(
-			substr( $raw, 16 ),
-			'aes-256-cbc',
-			self::encryptionKey(),
-			OPENSSL_RAW_DATA,
-			substr( $raw, 0, 16 )
-		);
-		return false === $plain ? '' : $plain;
+	private static function pluginInstructions() {
+		return self::coreReady() ? Settings::pluginConfig( self::PLUGIN )['instructions'] : '';
 	}
 }

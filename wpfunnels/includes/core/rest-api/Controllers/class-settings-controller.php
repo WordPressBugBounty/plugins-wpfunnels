@@ -610,6 +610,10 @@ class SettingsController extends Wpfnl_REST_Controller {
             rest_ensure_response( $response );
         }
 
+        if ( ! current_user_can( 'activate_plugins' ) ) {
+            return new \WP_Error( 'wpfunnels_rest_cannot_activate_plugins', __( 'Sorry, you are not allowed to activate plugins.', 'wpfnl' ), array( 'status' => rest_authorization_required_code() ) );
+        }
+
         $plugins = $request['plugins'];
         $activatePluginInstance = new \WPFunnels\Admin\SetupWizard\ActivatePlugin( $plugins );
         $response = $activatePluginInstance->activate_plugins();

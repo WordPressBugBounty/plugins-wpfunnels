@@ -157,6 +157,16 @@ class Rollback {
 	 * @access public
 	 */
 	public function run() {
+		// Replacing plugin files is a plugin update: never let a caller
+		// without that capability reach the upgrader.
+		if ( ! current_user_can( 'update_plugins' ) ) {
+			wp_die(
+				esc_html__( 'Sorry, you are not allowed to roll back WPFunnels.', 'wpfnl' ),
+				esc_html__( 'Rollback to Previous Version', 'wpfnl' ),
+				array( 'response' => 403 )
+			);
+		}
+
 		$this->apply_package();
 		$this->upgrade();
 	}

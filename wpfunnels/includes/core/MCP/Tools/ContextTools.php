@@ -429,9 +429,15 @@ class ContextTools {
 			// to nothing there, so fall back to the raw stored value.
 			$raw = Wpfnl_functions::get_admin_settings( $group_id );
 			if ( ! empty( $raw ) && ! is_array( $raw ) ) {
+				// A scalar group named like a secret (e.g. an API key) is never
+				// returned to the AI, whatever format the value has.
+				$secret = class_exists( '\\GetWPF\\AICore\\Security\\Redactor' )
+					? \GetWPF\AICore\Security\Redactor::isSecretKey( $group_id )
+					: (bool) preg_match( '/key|secret|token|password/i', $group_id );
+
 				return [
 					'group_id' => $group_id,
-					'settings' => [ 'value' => $raw ],
+					'settings' => $secret ? [ 'value' => '[redacted]', 'is_set' => true ] : [ 'value' => $raw ],
 				];
 			}
 

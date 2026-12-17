@@ -488,58 +488,146 @@ class OrderBumpController extends Wpfnl_REST_Controller
 
 
 
-    /**
-     * Update a single setting in a group.
-     *
-     * @param WP_REST_Request $request Request data.
-     * 
-     * @return WP_Error|WP_REST_Response
-     * @since  3.0.0
-     */
-    public function update_settings( $request )
-    {
-       
+	/**
+	 * Discount options whose value is an amount the bump price is computed from.
+	 *
+	 * @since 3.13.12
+	 */
+	const AMOUNT_DISCOUNTS = array( 'discount-percentage', 'discount-price' );
 
-        $all_settings_value = $request->get_params();
-        $response['success'] = false;
-        if (isset($all_settings_value['value'])) {
-            $all_settings = $all_settings_value['value'];
+	/**
+	 * Save the step's order bumps: the whole list the Order Bump tab posts.
+	 *
+	 * Every failure is a WP_Error with a code, so the activity trail logs why a
+	 * save failed. Invalid fields come back as `fields`, each `{ index, field,
+	 * message }`, for the editor to show on the field.
+	 *
+	 * @param WP_REST_Request $request Request data: `stepID` and `value`.
+	 *
+	 * @return WP_Error|WP_REST_Response
+	 * @since  3.0.0
+	 */
+	public function update_settings( $request ) {
+		$step_id      = absint( $request->get_param( 'stepID' ) );
+		$all_settings = $request->get_param( 'value' );
 
-            $funnel_id = get_post_meta($all_settings_value['stepID'],'_funnel_id',true);
-            $type = get_post_meta($funnel_id,'_wpfnl_funnel_type',true);
-            $type = !$type ? 'wc' : $type;
-            $class_object = Wpfnl_Controller_Type_Factory::build($type);
-            if( $class_object ){
-                $all_settings = $class_object->update_ob_settings( $all_settings );
-            }
+		if ( ! $step_id || WPFNL_STEPS_POST_TYPE !== get_post_type( $step_id ) ) {
+			return new WP_Error(
+				'wpfnl_order_bump_step_not_found',
+				__( 'This checkout step no longer exists. Reload the page and try again.', 'wpfnl' ),
+				array( 'status' => 404 )
+			);
+		}
 
-            // Validate quantity in all order bump settings
-            if (is_array($all_settings)) {
-                foreach ($all_settings as $key => $settings) {
-                    if (isset($settings['quantity'])) {
-                        $quantity = absint($settings['quantity']);
-                        if ($quantity < 1) {
-                            $quantity = 1;
-                        }
-                        $all_settings[$key]['quantity'] = $quantity;
-                    }
-                }
-            }
+		if ( ! is_array( $all_settings ) ) {
+			return new WP_Error(
+				'wpfnl_order_bump_invalid_settings',
+				__( 'The order bump settings were not received. Reload the page and try again.', 'wpfnl' ),
+				array( 'status' => 400 )
+			);
+		}
 
-            $response = array();
-            $step_id = $all_settings_value['stepID'];
-            update_post_meta($step_id, 'order-bump-settings', $all_settings);
-            // update_post_meta($step_id, 'order-bump', $settings['isEnabled']);
-            do_action( 'wpfunnels/after_save_order_bump_data', $step_id, $all_settings );
-            $response['success'] = true;
+		$all_settings = $this->normalize_quantities( $all_settings );
+		$fields       = $this->validate_order_bumps( $all_settings );
+		if ( ! empty( $fields ) ) {
+			return new WP_Error(
+				'wpfnl_order_bump_invalid',
+				__( 'Some order bump fields need your attention.', 'wpfnl' ),
+				array(
+					'status' => 400,
+					'fields' => $fields,
+				)
+			);
+		}
 
-            do_action( 'wpfunnels_order_bump_added', absint( $funnel_id ), absint( $step_id ) );
+		try {
+			$funnel_id    = get_post_meta( $step_id, '_funnel_id', true );
+			$type         = get_post_meta( $funnel_id, '_wpfnl_funnel_type', true );
+			$type         = ! $type ? 'wc' : $type;
+			$class_object = Wpfnl_Controller_Type_Factory::build( $type );
+			if ( $class_object ) {
+				$all_settings = $class_object->update_ob_settings( $all_settings );
+			}
 
-        }
+			update_post_meta( $step_id, 'order-bump-settings', $all_settings );
+			do_action( 'wpfunnels/after_save_order_bump_data', $step_id, $all_settings );
+			do_action( 'wpfunnels_order_bump_added', absint( $funnel_id ), $step_id );
+		} catch ( \Throwable $e ) {
+			return new WP_Error(
+				'wpfnl_order_bump_save_failed',
+				__( 'The order bump could not be saved. Please try again.', 'wpfnl' ),
+				array( 'status' => 500 )
+			);
+		}
 
+		return rest_ensure_response( array( 'success' => true ) );
+	}
 
-        return rest_ensure_response($response);
-    }
+	/**
+	 * Make every bump's quantity a whole number of at least 1.
+	 *
+	 * @param array $all_settings Order bumps.
+	 *
+	 * @return array
+	 * @since  3.13.12
+	 */
+	private function normalize_quantities( array $all_settings ) {
+		foreach ( $all_settings as $key => $settings ) {
+			if ( is_array( $settings ) && isset( $settings['quantity'] ) ) {
+				$all_settings[ $key ]['quantity'] = max( 1, absint( $settings['quantity'] ) );
+			}
+		}
+
+		return $all_settings;
+	}
+
+	/**
+	 * Fields of the order bumps that cannot be saved as they are.
+	 *
+	 * A percentage or flat discount needs an amount greater than 0, and a
+	 * percentage at most 100. A variable subscription's amount field is
+	 * disabled, so it is not checked.
+	 *
+	 * @param array $all_settings Order bumps.
+	 *
+	 * @return array List of `{ index, field, message }`.
+	 * @since  3.13.12
+	 */
+	private function validate_order_bumps( array $all_settings ) {
+		$fields = array();
+
+		foreach ( array_values( $all_settings ) as $index => $settings ) {
+			if ( ! is_array( $settings ) ) {
+				continue;
+			}
+
+			$option = isset( $settings['discountOption'] ) ? $settings['discountOption'] : '';
+			$type   = isset( $settings['productType'] ) ? $settings['productType'] : '';
+			if ( ! in_array( $option, self::AMOUNT_DISCOUNTS, true ) || 'variable-subscription' === $type ) {
+				continue;
+			}
+
+			$value   = isset( $settings['discountValue'] ) ? $settings['discountValue'] : '';
+			$message = '';
+			if ( '' === $value || null === $value ) {
+				$message = __( 'Enter a discount value.', 'wpfnl' );
+			} elseif ( ! is_numeric( $value ) || (float) $value <= 0 ) {
+				$message = __( 'Enter a discount value greater than 0.', 'wpfnl' );
+			} elseif ( 'discount-percentage' === $option && (float) $value > 100 ) {
+				$message = __( 'A percentage discount cannot be more than 100.', 'wpfnl' );
+			}
+
+			if ( '' !== $message ) {
+				$fields[] = array(
+					'index'   => $index,
+					'field'   => 'discountValue',
+					'message' => $message,
+				);
+			}
+		}
+
+		return $fields;
+	}
 
 
 	/**
@@ -573,29 +661,30 @@ class OrderBumpController extends Wpfnl_REST_Controller
 	}
 
 
-    /**
-     * Update orderbump status by index and step Id
-     *
-     * @param WP_REST_Request $request Request data.
-     * 
-     * @return WP_Error|WP_REST_Response
-     */
-    public function update_status( $request ){
-        $payload = $request->get_params();
-        $response['success'] = false;
-        if( isset($payload['step_id'],$payload['index'],$payload['data']) ){
-            $step_id = $payload['step_id'];
-            $index = $payload['index'];
-            $data = $payload['data'];
-            
-            if( $step_id && isset($settings[$index]['isEnabled']) ){
-                $settings = get_post_meta($step_id, 'order-bump-settings', true);
-                $settings[$index]['isEnabled'] = $data == 'true' ? true : false;
-                update_post_meta($step_id, 'order-bump-settings', $settings);
-                $response['success'] = true;
-            }
-            
-        }
-        return rest_ensure_response($response);
-    }
+	/**
+	 * Switch one order bump on or off.
+	 *
+	 * @param WP_REST_Request $request Request data: `step_id`, and `index` and
+	 *                                 `data` ('true' or 'false') in the query.
+	 *
+	 * @return WP_Error|WP_REST_Response
+	 */
+	public function update_status( $request ) {
+		$step_id  = absint( $request->get_param( 'step_id' ) );
+		$index    = $request->get_param( 'index' );
+		$settings = $step_id ? get_post_meta( $step_id, 'order-bump-settings', true ) : array();
+
+		if ( ! is_numeric( $index ) || ! is_array( $settings ) || ! isset( $settings[ (int) $index ] ) || ! is_array( $settings[ (int) $index ] ) ) {
+			return new WP_Error(
+				'wpfnl_order_bump_not_found',
+				__( 'This order bump no longer exists. Reload the page and try again.', 'wpfnl' ),
+				array( 'status' => 404 )
+			);
+		}
+
+		$settings[ (int) $index ]['isEnabled'] = 'true' === (string) $request->get_param( 'data' );
+		update_post_meta( $step_id, 'order-bump-settings', $settings );
+
+		return rest_ensure_response( array( 'success' => true ) );
+	}
 }

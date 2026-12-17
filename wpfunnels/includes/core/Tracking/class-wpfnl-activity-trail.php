@@ -99,7 +99,7 @@ class ActivityTrail {
 	/**
 	 * Routes (without namespace) that are never recorded.
 	 */
-	const IGNORED_ROUTES = array( '/activity-trail/screen' );
+	const IGNORED_ROUTES = array( '/activity-trail/screen', '/import-export/import-continue' );
 
 	/**
 	 * First route segment → feature area.
@@ -575,7 +575,7 @@ class ActivityTrail {
 				return $response;
 			}
 
-			$path = $this->strip_namespace( $pattern );
+			$path = $this->strip_route( $pattern, $request );
 			if ( null === $path || in_array( $path, self::IGNORED_ROUTES, true ) || ! $this->can_record() ) {
 				return $response;
 			}
@@ -609,6 +609,7 @@ class ActivityTrail {
 				if ( '' !== $error_code ) {
 					$properties['error_code'] = $error_code;
 				}
+				$properties['wc_version'] = $this->wc_version();
 			}
 
 			$this->record( $name, $properties );
@@ -629,12 +630,12 @@ class ActivityTrail {
 	 */
 	private function resolve_route( $request ) {
 		$path = (string) $request->get_route();
-		if ( null === $this->strip_namespace( $path ) || ! function_exists( 'rest_get_server' ) ) {
+		if ( null === $this->strip_route( $path, $request ) || ! function_exists( 'rest_get_server' ) ) {
 			return null;
 		}
 
 		foreach ( array_keys( rest_get_server()->get_routes() ) as $route ) {
-			if ( null !== $this->strip_namespace( $route ) && preg_match( '@^' . $route . '$@i', $path ) ) {
+			if ( null !== $this->strip_route( $route, $request ) && preg_match( '@^' . $route . '$@i', $path ) ) {
 				return $route;
 			}
 		}
@@ -902,6 +903,25 @@ class ActivityTrail {
 	}
 
 	/**
+	 * Route without its namespace, or null if it isn't a WPFunnels admin route.
+	 * The copilot's conversation routes moved to the shared AI layer
+	 * (`getwpf/v1/ai/conversations`, with `plugin=wpfunnels`); they keep
+	 * their old event names.
+	 *
+	 * @param string           $pattern Full route pattern or path.
+	 * @param \WP_REST_Request $request Request.
+	 * @return string|null
+	 * @since 3.13.11
+	 */
+	private function strip_route( $pattern, $request ) {
+		$shared = '/getwpf/v1/ai/conversations';
+		if ( 0 === strpos( $pattern, $shared ) && 'wpfunnels' === $request->get_param( 'plugin' ) ) {
+			return substr( $pattern, strlen( '/getwpf/v1' ) );
+		}
+		return $this->strip_namespace( $pattern );
+	}
+
+	/**
 	 * Return the route without its namespace, or null if it isn't a WPFunnels admin route.
 	 *
 	 * @param string $pattern Full route pattern, e.g. `/wpfunnels/v1/funnels`.
@@ -1088,6 +1108,18 @@ class ActivityTrail {
 	}
 
 	/**
+	 * Active WooCommerce version, or an empty string without WooCommerce.
+	 *
+	 * Sent with failures: most store checkout and product failures depend on it.
+	 *
+	 * @return string
+	 * @since  3.13.12
+	 */
+	public function wc_version() {
+		return defined( 'WC_VERSION' ) ? sanitize_text_field( (string) WC_VERSION ) : '';
+	}
+
+	/**
 	 * Append an entry to the trail.
 	 *
 	 * Repeating the last unsent activity with the same properties within
@@ -1241,6 +1273,7 @@ class ActivityTrail {
 		$last_feature = '';
 		$last_screen  = '';
 		$last_failure = '';
+		$failure_info = array();
 		$failures     = 0;
 
 		foreach ( $trail as $entry ) {
@@ -1251,6 +1284,7 @@ class ActivityTrail {
 			$last_feature = $entry['a'];
 			if ( '_failed' === substr( $entry['a'], -7 ) ) {
 				$last_failure = $entry['a'];
+				$failure_info = isset( $entry['p'] ) && is_array( $entry['p'] ) ? $entry['p'] : array();
 				++$failures;
 			}
 		}
@@ -1264,6 +1298,11 @@ class ActivityTrail {
 			'last_feature'                => $last_feature,
 			'last_screen'                 => $last_screen,
 			'last_failure'                => $last_failure,
+			'last_failure_endpoint'       => isset( $failure_info['route'] ) ? $failure_info['route'] : '',
+			'last_failure_error_code'     => isset( $failure_info['error_code'] ) ? $failure_info['error_code'] : '',
+			'last_failure_http_status'    => isset( $failure_info['http_status'] ) ? (int) $failure_info['http_status'] : null,
+			'last_failure_wc_version'     => isset( $failure_info['wc_version'] ) ? $failure_info['wc_version'] : '',
+			'wc_version'                  => $this->wc_version(),
 			'failures_in_trail'           => $failures,
 			'minutes_since_last_activity' => $last ? (int) floor( ( $now - (int) $last['t'] ) / MINUTE_IN_SECONDS ) : null,
 			'days_since_install'          => $installed ? (int) floor( ( $now - $installed ) / DAY_IN_SECONDS ) : null,

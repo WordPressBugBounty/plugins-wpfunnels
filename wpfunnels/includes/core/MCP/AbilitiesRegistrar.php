@@ -9,7 +9,9 @@
  *
  * Every execute callback is wrapped with:
  *   1. the destructive hard stop — a tool annotated `destructive` refuses to run
- *      without `confirm: true`, for every client, not just our own UI;
+ *      without `confirm: true`. Over MCP the agent can set that flag itself,
+ *      so there destructive tools are refused outright unless the admin
+ *      allows them (MCPInit::allowsDestructiveTools());
  *   2. an exception guard that converts a thrown error into a WP_Error.
  *
  * @package WPFunnels\MCP
@@ -30,6 +32,7 @@ require_once __DIR__ . '/Tools/OptinTools.php';
 require_once __DIR__ . '/Tools/TemplateTools.php';
 require_once __DIR__ . '/Tools/PageContentTools.php';
 require_once __DIR__ . '/Tools/ReportTools.php';
+require_once __DIR__ . '/Tools/PersonTools.php';
 require_once __DIR__ . '/Tools/DiagnosticTools.php';
 require_once __DIR__ . '/Tools/CheckoutTools.php';
 require_once __DIR__ . '/Tools/OfferTools.php';
@@ -46,6 +49,7 @@ use WPFunnels\MCP\Tools\OptinTools;
 use WPFunnels\MCP\Tools\PageContentTools;
 use WPFunnels\MCP\Tools\ProductTools;
 use WPFunnels\MCP\Tools\ReportTools;
+use WPFunnels\MCP\Tools\PersonTools;
 use WPFunnels\MCP\Tools\SetupWizardTools;
 use WPFunnels\MCP\Tools\StepTools;
 use WPFunnels\MCP\Tools\TemplateTools;
@@ -86,6 +90,7 @@ class AbilitiesRegistrar {
 			TemplateTools::definitions(),
 			PageContentTools::definitions(),
 			ReportTools::definitions(),
+			PersonTools::definitions(),
 			DiagnosticTools::definitions(),
 			CheckoutTools::definitions(),
 			OfferTools::definitions(),
@@ -136,8 +141,21 @@ class AbilitiesRegistrar {
 			'meta'                => [
 				// WP_Ability expects annotations as key => true pairs.
 				'annotations' => array_fill_keys( $annotations, true ),
+				// Risk tier read by the ai-core tool policy.
+				'getwpf_tier' => ToolTiers::of( $name ),
 			],
 		];
+
+		// The ai-core tool policy hides and refuses tools that are off for the
+		// current client (copilot or external agent).
+		if ( class_exists( '\\GetWPF\\AICore\\Policy\\Gate' ) ) {
+			$prepared['permission_callback'] = \GetWPF\AICore\Policy\Gate::permission(
+				$name,
+				$prepared['permission_callback'],
+				$prepared['meta']['getwpf_tier'],
+				[ MCPInit::class, 'allowsOffTool' ]
+			);
+		}
 
 		return $prepared;
 	}
@@ -184,6 +202,20 @@ class AbilitiesRegistrar {
 		return static function ( $input = [] ) use ( $name, $callback, $destructive ) {
 			$input = is_array( $input ) ? $input : [];
 
+			// A call a site admin approved in the ai-core queue is a human approval.
+			$approved = class_exists( '\\GetWPF\\AICore\\Mcp\\Approvals' ) && \GetWPF\AICore\Mcp\Approvals::isRunning( $name );
+			if ( $destructive && MCPInit::isMcpRequest() && ! MCPInit::allowsDestructiveTools() && ! $approved ) {
+				return new \WP_Error(
+					'policy_off',
+					sprintf(
+						/* translators: %s: tool name. */
+						__( '%s changes or deletes data and is disabled for external AI agents. A site admin can allow it in WPFunnels > Settings > MCP > "Allow destructive tools".', 'wpfnl' ),
+						$name
+					),
+					[ 'status' => 403 ]
+				);
+			}
+
 			if ( $destructive && empty( $input['confirm'] ) ) {
 				return [
 					'confirmation_required' => true,
@@ -202,7 +234,22 @@ class AbilitiesRegistrar {
 			unset( $input['confirm'] );
 
 			try {
-				return call_user_func( $callback, $input );
+				// A write never stores the "[hidden]" placeholder the model may copy
+				// from a masked result.
+				if ( class_exists( '\\GetWPF\\AICore\\Privacy\\Privacy' ) ) {
+					$input = \GetWPF\AICore\Privacy\Privacy::stripHidden( $input );
+				}
+				$result = call_user_func( $callback, $input );
+				// Secrets never leave the site, to the copilot or to external agents.
+				if ( ! class_exists( '\\GetWPF\\AICore\\Security\\Redactor' ) ) {
+					return $result;
+				}
+				if ( is_wp_error( $result ) ) {
+					return \GetWPF\AICore\Security\Redactor::error( $result );
+				}
+				$result = \GetWPF\AICore\Security\Redactor::redact( $result );
+				// Contact details are masked at the site's AI privacy level.
+				return class_exists( '\\GetWPF\\AICore\\Privacy\\Privacy' ) ? \GetWPF\AICore\Privacy\Privacy::apply( $result ) : $result;
 			} catch ( \Throwable $e ) {
 				/**
 				 * Fires when an ability throws.

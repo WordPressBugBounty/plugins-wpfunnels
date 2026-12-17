@@ -149,16 +149,22 @@ class Wpfnl_Controller_Wc extends Wpfnl_Controller_Type
     /**
      * Update order bump settings for woocommerce
      *
+     * Without WooCommerce the prices cannot be computed, so the settings are
+     * kept as they are instead of being emptied.
+     *
      * @param $all_settings
      *
      * @return Array
      */
     public function update_ob_settings( $all_settings ){
+        if ( ! is_array( $all_settings ) ) {
+            return [];
+        }
         if( $all_settings && Wpfnl_functions::is_wc_active() ){
             foreach( $all_settings as $key=>$settings ){
-                if (isset($settings['product']) && $settings['product'] != "") {
+                if ( is_array( $settings ) && isset($settings['product']) && $settings['product'] != "") {
                     $custom_price = '';
-                    $quantity = $settings['quantity'];
+                    $quantity = isset( $settings['quantity'] ) ? max( 1, absint( $settings['quantity'] ) ) : 1;
                     $_product = wc_get_product($settings['product']);
                     if( $_product ){
                         // Calculate Regular Price, Sale Price and Calculable Price.
@@ -180,7 +186,7 @@ class Wpfnl_Controller_Wc extends Wpfnl_Controller_Type
                         $sale_price = floatval($sale_price);
                         $sale_price = $sale_price * $quantity;
 
-                        if ( $all_settings[$key]['discountapply'] == 'sale' ) {
+                        if ( isset( $settings['discountapply'] ) && 'sale' === $settings['discountapply'] ) {
                             if ($sale_price != "") {
                                 $calculable_price = $sale_price;
                             } else {
@@ -195,17 +201,18 @@ class Wpfnl_Controller_Wc extends Wpfnl_Controller_Type
                             $calculable_price = $regular_price;
                         }
                         
-                        if ($all_settings[$key]['discountOption'] == 'discount-percentage' || $all_settings[$key]['discountOption'] == 'discount-price') {
-                            $discountPrice = $this->calculate_custom_price($all_settings[$key]['discountOption'], $all_settings[$key]['discountValue'], $calculable_price);
+                        $discount_option = isset( $settings['discountOption'] ) ? $settings['discountOption'] : '';
+                        if ( 'discount-percentage' === $discount_option || 'discount-price' === $discount_option ) {
+                            $discount_value = isset( $settings['discountValue'] ) ? $settings['discountValue'] : 0;
+                            $discountPrice  = $this->calculate_custom_price( $discount_option, $discount_value, $calculable_price );
                             $all_settings[$key]['discountPrice'] = $discountPrice;
                         }
                     }
 
                 }
             }
-            return $all_settings;
         }
-        return [];
+        return $all_settings;
     }
 
 
@@ -221,7 +228,10 @@ class Wpfnl_Controller_Wc extends Wpfnl_Controller_Type
 	 */
 	public function calculate_custom_price( $discount_type, $discount_value, $product_price, $apply_to = 'regular' )
 	{
-		$custom_price = $product_price;
+		// A blank or non-numeric amount is a TypeError in PHP 8 arithmetic.
+		$discount_value = is_numeric( $discount_value ) ? (float) $discount_value : 0.0;
+		$product_price  = is_numeric( $product_price ) ? (float) $product_price : 0.0;
+		$custom_price   = $product_price;
 		if (!empty($discount_type)) {
 			if ('discount-percentage' === $discount_type) {
 				if ($discount_value > 0) {

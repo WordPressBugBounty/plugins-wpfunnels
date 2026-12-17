@@ -532,18 +532,30 @@ class Manager
     /**
      * Activate plugin with ajax call
      *
+     * Funnel managers (`wpf_manage_funnels`) can be non-admin roles, so the
+     * caller must also hold `activate_plugins`, and only the plugins the
+     * setup wizard offers can be activated, never any installed plugin.
+     *
      * @param $payload
      *
      * @since 2.0.0
      */
     public function activate_plugin( $payload ) {
-        if ( ! current_user_can( 'wpf_manage_funnels' ) ) {
+        if ( ! current_user_can( 'wpf_manage_funnels' ) || ! current_user_can( 'activate_plugins' ) ) {
             wp_send_json_error( array(
                 'message'   => __('Sorry you are not allowed to do this operation', 'wpfnl'),
-            ) );
+            ), 403 );
         }
+
+        $plugin_file = ( isset( $payload['pluginFile'] ) && is_string( $payload['pluginFile'] ) ) ? sanitize_text_field( wp_unslash( $payload['pluginFile'] ) ) : '';
+
+        if ( ! in_array( $plugin_file, \WPFunnels\Admin\SetupWizard::get_activatable_plugins(), true ) ) {
+            wp_send_json_error( array(
+                'message'   => __('This plugin cannot be activated from here', 'wpfnl'),
+            ), 403 );
+        }
+
         \wp_clean_plugins_cache();
-        $plugin_file = ( isset( $payload['pluginFile'] ) ) ? esc_attr( $payload['pluginFile'] ) : '';
         $activate = \activate_plugin( $plugin_file, '', false, true );
 
         if ( is_wp_error( $activate ) ) {

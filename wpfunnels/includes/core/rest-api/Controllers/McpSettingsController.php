@@ -193,7 +193,9 @@ class McpSettingsController extends Wpfnl_REST_Controller {
 			'enabled'                 => 'no' !== get_option( '_wpfnl_mcp_enabled', 'yes' ),
 			'endpoint_url'            => MCPInit::endpointUrl(),
 			'tool_count'              => is_array( $definitions ) ? count( $definitions ) : 0,
+			'tools'                   => MCPInit::toolAvailability(),
 			'abilities_api_available' => MCPInit::abilitiesApiAvailable(),
+			'allow_destructive'       => 'yes' === get_option( MCPInit::ALLOW_DESTRUCTIVE_OPTION, 'no' ),
 		];
 	}
 
@@ -226,6 +228,10 @@ class McpSettingsController extends Wpfnl_REST_Controller {
 
 		if ( array_key_exists( 'enabled', $params ) ) {
 			update_option( '_wpfnl_mcp_enabled', rest_sanitize_boolean( $params['enabled'] ) ? 'yes' : 'no' );
+		}
+
+		if ( array_key_exists( 'allow_destructive', $params ) ) {
+			update_option( MCPInit::ALLOW_DESTRUCTIVE_OPTION, rest_sanitize_boolean( $params['allow_destructive'] ) ? 'yes' : 'no', false );
 		}
 
 		return rest_ensure_response( $this->mcp_settings_payload() );

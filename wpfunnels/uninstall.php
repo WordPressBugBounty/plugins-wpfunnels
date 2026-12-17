@@ -31,3 +31,13 @@ if (! defined('WP_UNINSTALL_PLUGIN')) {
 }
 
 require_once plugin_dir_path(__FILE__) . 'includes/utils/class-wpfnl-uninstall-cleanup.php';
+
+// Shared AI data (getwpf/ai-core): the AI connection and its encrypted API
+// keys are shared with other plugins that bundle ai-core (e.g. Mail Mint).
+// They are removed only when no other such plugin is installed.
+if ( file_exists( __DIR__ . '/vendor/getwpf/ai-core/uninstall.php' ) ) {
+	require_once __DIR__ . '/vendor/getwpf/ai-core/uninstall.php';
+	if ( function_exists( 'getwpf_ai_core_uninstall' ) ) {
+		getwpf_ai_core_uninstall( plugin_basename( __DIR__ . '/wpfnl.php' ) );
+	}
+}

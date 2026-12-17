@@ -61,14 +61,6 @@ class Wpfnl_Import {
     const VANISH_GRACE = 15;
 
     /**
-     * Minimum seconds between step-level status writes. Bounds `update_option()` churn on a
-     * funnel with many steps without making the progress bar look frozen.
-     *
-     * @since 2.5.16
-     */
-    const STATUS_WRITE_INTERVAL = 2;
-
-    /**
      * Seconds after which a finished run stops being offered as resumable to a fresh page load.
      *
      * @since 2.5.16
@@ -76,12 +68,60 @@ class Wpfnl_Import {
     const STALE_RESULT_AFTER = 600;
 
     /**
-     * Whether an Elementor step was imported and the file cache still needs flushing.
+     * Seconds one chunk of an import may work before the next chunk takes over (see
+     * `chunk_budget()`), and the shorter budget of a chunk run by the import modal's request.
+     *
+     * @since 3.13.12
+     */
+    const CHUNK_SECONDS         = 20;
+    const REQUEST_CHUNK_SECONDS = 10;
+
+    /**
+     * Budget of a direct, synchronous import: the whole file in one call.
+     *
+     * @since 3.13.12
+     */
+    const NO_LIMIT = -1;
+
+    /**
+     * Option holding the lock of the chunk being run, `run_id|timestamp`; taken over once it is
+     * older than LOCK_TTL, which outlives any chunk that is still alive.
+     *
+     * @since 3.13.12
+     */
+    const LOCK_OPTION = 'wpfnl_import_lock';
+    const LOCK_TTL    = 300;
+
+    /**
+     * Times a unit of work may be started before it is skipped: each start that never finished
+     * is a worker the host killed while running it.
+     *
+     * @since 3.13.12
+     */
+    const MAX_UNIT_ATTEMPTS = 2;
+
+    /**
+     * Funnel meta marking a funnel still being imported, holding the run id.
+     *
+     * @since 3.13.12
+     */
+    const INCOMPLETE_META = '_wpfnl_import_incomplete';
+
+    /**
+     * Run id of the chunk this process is running, '' outside one; read by the shutdown handler.
+     *
+     * @var string
+     * @since 3.13.12
+     */
+    private $chunk_run_id = '';
+
+    /**
+     * Whether `on_chunk_shutdown()` is registered.
      *
      * @var bool
-     * @since 2.5.15
+     * @since 3.13.12
      */
-    private $needs_elementor_cache_flush = false;
+    private $shutdown_registered = false;
 
     /**
      * In-memory status record for the run in progress, flushed to the option by
@@ -170,29 +210,6 @@ class Wpfnl_Import {
 
         update_option( self::STATUS_OPTION, $this->status, false );
         $this->status_last_write = time();
-    }
-
-
-    /**
-     * Persist the status record only if the throttle window has elapsed.
-     *
-     * Used for per-step updates, where an unthrottled write would mean one `update_option()`
-     * call per step.
-     *
-     * @param array $patch Keys to merge into the current record.
-     * @param bool  $force Write regardless of the throttle.
-     *
-     * @return void
-     * @since 2.5.16
-     */
-    private function maybe_set_import_status( $patch, $force = false ) {
-        if( $force || ( time() - $this->status_last_write ) >= self::STATUS_WRITE_INTERVAL ) {
-            $this->set_import_status( $patch );
-            return;
-        }
-
-        // Keep the in-memory record current so the next flush carries the latest counters.
-        $this->status = array_merge( $this->status, is_array( $patch ) ? $patch : [] );
     }
 
 
@@ -354,6 +371,9 @@ class Wpfnl_Import {
             'done_steps'    => isset( $record[ 'done_steps' ] ) ? (int) $record[ 'done_steps' ] : 0,
             'imported'      => isset( $record[ 'imported' ] ) ? array_values( (array) $record[ 'imported' ] ) : [],
             'failed'        => isset( $record[ 'failed' ] ) ? array_values( (array) $record[ 'failed' ] ) : [],
+            // The funnel a run was importing when it stopped: a draft marked incomplete.
+            'incomplete'    => !empty( $record[ 'incomplete' ] ) && !in_array( $derived[ 'state' ], [ 'completed', 'failed' ], true )
+                               ? (string) $record[ 'incomplete' ] : '',
             'source'        => isset( $record[ 'source' ] ) ? (array) $record[ 'source' ] : [],
             'funnels_url'   => add_query_arg( [ 'page' => WPFNL_FUNNEL_PAGE_SLUG ], admin_url( 'admin.php' ) ),
             // A fresh page load uses this to decide between resuming a live poll and showing a
@@ -385,9 +405,16 @@ class Wpfnl_Import {
         }
 
         delete_option( self::STATUS_OPTION );
+        delete_option( self::LOCK_OPTION );
         delete_option( 'wpfnl_import_notice' );
 
-        return [ 'success' => true ];
+        // A chunk still running sees its run gone and stops; what it built is removed here.
+        $rolled_back = self::rollback_incomplete();
+
+        return [
+            'success'     => true,
+            'rolled_back' => $rolled_back,
+        ];
     }
 
 
@@ -564,38 +591,21 @@ class Wpfnl_Import {
         $file = $this->upload_imported_file();
 
         if( is_wp_error( $file ) ) {
-            return new \WP_Error( $file->get_error_code(), $file->get_error_message(), [ 'status' => 400 ] );
+            $data = (array) $file->get_error_data();
+
+            return new \WP_Error( $file->get_error_code(), $file->get_error_message(), [ 'status' => isset( $data[ 'status' ] ) ? (int) $data[ 'status' ] : 400 ] );
         }
 
         if( !file_exists( $file ) ) {
             return new \WP_Error( 'upload_failed', __( 'Failed to upload file.', 'wpfnl' ), [ 'status' => 400 ] );
         }
 
-        $run_id  = uniqid( 'imp_', true );
-        $totals  = $this->count_payload_totals( $file );
-
         // Seed the record before enqueuing so a poll that arrives before the worker starts
         // still finds a run to report on.
-        $this->status            = [];
-        $this->status_last_write = 0;
-        $this->set_import_status(
-            [
-                'run_id'        => $run_id,
-                'state'         => 'queued',
-                'started'       => time(),
-                'file'          => $file,
-                'user_id'       => get_current_user_id(),
-                'source'        => $totals[ 'source' ],
-                'total_funnels' => $totals[ 'funnels' ],
-                'done_funnels'  => 0,
-                'total_steps'   => $totals[ 'steps' ],
-                'done_steps'    => 0,
-                'label'         => __( 'Preparing import…', 'wpfnl' ),
-                'message'       => '',
-                'imported'      => [],
-                'failed'        => [],
-            ]
-        );
+        $run_id = $this->start_run( $file );
+        if( '' === $run_id ) {
+            return new \WP_Error( 'upload_failed', __( 'Failed to upload file.', 'wpfnl' ), [ 'status' => 500 ] );
+        }
 
         update_option( 'wpfnl_import_notice', __( 'Funnels import in-progress...', 'wpfnl' ) );
         as_enqueue_async_action( 'wpfnl_import_funnels', [ $file, $run_id ], 'wpfunnels-import' );
@@ -656,12 +666,27 @@ class Wpfnl_Import {
     private function upload_imported_file() {
         // Security: Validate file upload exists
         if ( ! isset( $_FILES['uploaded_file'] ) || ! isset( $_FILES['uploaded_file']['tmp_name'] ) ) {
+            // PHP drops the whole body, $_FILES included, when it is over post_max_size.
+            $length = isset( $_SERVER['CONTENT_LENGTH'] ) ? (int) $_SERVER['CONTENT_LENGTH'] : 0;
+            $limit  = wp_convert_hr_to_bytes( (string) ini_get( 'post_max_size' ) );
+            if ( $limit > 0 && $length > $limit ) {
+                return new \WP_Error(
+                    'file_too_large_for_server',
+                    sprintf(
+                        /* translators: %s: PHP post_max_size value, e.g. 8M */
+                        __( 'This file is larger than this server accepts (post_max_size is %s). Ask your host to raise the limit, or export fewer funnels per file.', 'wpfnl' ),
+                        ini_get( 'post_max_size' )
+                    ),
+                    [ 'status' => 413 ]
+                );
+            }
+
             return new \WP_Error( 'no_file', __( 'No file uploaded.', 'wpfnl' ) );
         }
 
         // Security: Check for upload errors
         if ( $_FILES['uploaded_file']['error'] !== UPLOAD_ERR_OK ) {
-            return new \WP_Error( 'upload_error', __( 'File upload failed.', 'wpfnl' ) );
+            return self::upload_error( (int) $_FILES['uploaded_file']['error'] );
         }
 
         $temp_file = sanitize_text_field( wp_unslash( $_FILES['uploaded_file']['tmp_name'] ) );
@@ -700,7 +725,7 @@ class Wpfnl_Import {
         // Security: Validate JSON structure
         $decoded = json_decode( $content, true );
         if ( json_last_error() !== JSON_ERROR_NONE ) {
-            return new \WP_Error( 'invalid_json', __( 'Invalid JSON format.', 'wpfnl' ) );
+            return new \WP_Error( 'invalid_json', __( 'This file is not valid JSON. It may have been cut off while downloading; export the funnels again.', 'wpfnl' ) );
         }
 
         // Security: Check for PHP open tags in content.
@@ -734,13 +759,48 @@ class Wpfnl_Import {
         // Security: Write file with restricted permissions
         $bytes_written = file_put_contents( $file_path, $content );
         if ( $bytes_written === false ) {
-            return new \WP_Error( 'write_error', __( 'Failed to save file.', 'wpfnl' ) );
+            return new \WP_Error( 'write_error', __( 'The file could not be saved: the uploads folder is not writable. Ask your host to check its permissions.', 'wpfnl' ), [ 'status' => 500 ] );
         }
 
         // Security: Set proper file permissions (read/write for owner only)
         chmod( $file_path, 0600 );
 
         return $file_path;
+    }
+
+
+    /**
+     * What went wrong with an upload PHP refused, in words a site owner can act on.
+     *
+     * @param int $code One of PHP's UPLOAD_ERR_* codes.
+     *
+     * @return \WP_Error
+     * @since 3.13.12
+     */
+    public static function upload_error( $code ) {
+        switch ( $code ) {
+            case UPLOAD_ERR_INI_SIZE:
+            case UPLOAD_ERR_FORM_SIZE:
+                return new \WP_Error(
+                    'file_too_large_for_server',
+                    sprintf(
+                        /* translators: %s: PHP upload_max_filesize value, e.g. 2M */
+                        __( 'This file is larger than this server allows for uploads (upload_max_filesize is %s). Ask your host to raise the limit, or export fewer funnels per file.', 'wpfnl' ),
+                        ini_get( 'upload_max_filesize' )
+                    ),
+                    [ 'status' => 413 ]
+                );
+            case UPLOAD_ERR_PARTIAL:
+                return new \WP_Error( 'upload_incomplete', __( 'The upload was interrupted before it finished. Try again.', 'wpfnl' ), [ 'status' => 400 ] );
+            case UPLOAD_ERR_NO_FILE:
+                return new \WP_Error( 'no_file', __( 'No file uploaded.', 'wpfnl' ), [ 'status' => 400 ] );
+            case UPLOAD_ERR_NO_TMP_DIR:
+            case UPLOAD_ERR_CANT_WRITE:
+            case UPLOAD_ERR_EXTENSION:
+                return new \WP_Error( 'upload_storage_error', __( 'The server could not store the upload (no temporary folder, a full disk, or an extension blocked it). Ask your host to check the PHP upload settings.', 'wpfnl' ), [ 'status' => 500 ] );
+        }
+
+        return new \WP_Error( 'upload_error', __( 'File upload failed.', 'wpfnl' ), [ 'status' => 400 ] );
     }
 
 
@@ -795,6 +855,21 @@ class Wpfnl_Import {
      * @since 2.5.15
      */
     private function detect_step_builder( $step_data ) {
+        $builder = $this->builder_in_meta( $step_data );
+
+        return '' !== $builder ? $builder : Wpfnl_functions::get_builder_type();
+    }
+
+
+    /**
+     * The page builder a step's own meta says it was built with.
+     *
+     * @param array $step_data Exported step payload.
+     *
+     * @return string Builder slug, or '' when its meta names none.
+     * @since 3.13.12
+     */
+    private function builder_in_meta( $step_data ) {
         $meta = isset( $step_data['meta'] ) && is_array( $step_data['meta'] ) ? $step_data['meta'] : [];
 
         $value = function( $key ) use ( $meta ) {
@@ -814,7 +889,7 @@ class Wpfnl_Import {
             return 'oxygen';
         }
 
-        return Wpfnl_functions::get_builder_type();
+        return '';
     }
 
 
@@ -824,221 +899,917 @@ class Wpfnl_Import {
      * For Elementor this is what remaps media through `Control_Media::on_import()`, pulling
      * remote images into this site's library instead of leaving them pointed at the source.
      *
+     * A failure here costs the step its copied images, not the step: the content is already
+     * saved and still points at the source site's images, so it is reported, not fatal.
+     *
      * @param int    $step_id      Newly created step id.
      * @param string $builder_type Builder slug from `detect_step_builder()`.
      *
-     * @return void
+     * @return array `[ 'warning' => string, 'elementor' => bool ]` — why images could not be
+     *               copied ('' when they were), and whether Elementor's cache needs a flush.
      * @since 2.5.15
      */
     private function run_builder_post_import( $step_id, $builder_type ) {
-        // Every source below fetches remote assets while processing the template.
+        $result = [ 'warning' => '', 'elementor' => false ];
+
+        // Every source below fetches remote assets while processing the template; without
+        // remote downloads the funnel-level warning already says images were not copied.
         if ( ! ini_get( 'allow_url_fopen' ) ) {
-            return;
+            return $result;
         }
 
-        if ( 'gutenberg' === $builder_type && class_exists( '\WPFunnels\Batch\Gutenberg\Wpfnl_Gutenberg_Source' ) ) {
-            $gutenberg_source = new \WPFunnels\Batch\Gutenberg\Wpfnl_Gutenberg_Source;
-            $gutenberg_source->import_single_template( $step_id );
+        try {
+            if ( 'gutenberg' === $builder_type && class_exists( '\WPFunnels\Batch\Gutenberg\Wpfnl_Gutenberg_Source' ) ) {
+                $gutenberg_source = new \WPFunnels\Batch\Gutenberg\Wpfnl_Gutenberg_Source;
+                $gutenberg_source->import_single_template( $step_id );
+            }
+
+            if ( 'elementor' === $builder_type && class_exists( '\Elementor\Plugin' ) && class_exists( '\WPFunnels\Batch\Elementor\Wpfnl_Elementor_Source' ) ) {
+                // Flushed once after the whole import instead of per step; clear_cache() globs
+                // and unlinks the entire Elementor CSS directory on every call.
+                $result[ 'elementor' ] = true;
+                $elementor_source      = new \WPFunnels\Batch\Elementor\Wpfnl_Elementor_Source;
+                $elementor_source->import_single_template( $step_id );
+            }
+
+            if ( 'divi-builder' === $builder_type && class_exists( '\WPFunnels\Batch\Divi\Wpfnl_Divi_Source' ) ) {
+                $divi_source = new \WPFunnels\Batch\Divi\Wpfnl_Divi_Source;
+                $divi_source->import_single_template( $step_id );
+            }
+
+            if ( 'oxygen' === $builder_type && class_exists( '\WPFunnels\Batch\Oxygen\Wpfnl_Oxygen_Source' ) ) {
+                $oxygen_source = new \WPFunnels\Batch\Oxygen\Wpfnl_Oxygen_Source;
+                $oxygen_source->import_single_template( $step_id );
+            }
+        }
+        catch ( \Throwable $e ) {
+            $result[ 'warning' ] = $e->getMessage();
         }
 
-        if ( 'elementor' === $builder_type && class_exists( '\Elementor\Plugin' ) && class_exists( '\WPFunnels\Batch\Elementor\Wpfnl_Elementor_Source' ) ) {
-            $elementor_source = new \WPFunnels\Batch\Elementor\Wpfnl_Elementor_Source;
-            $elementor_source->import_single_template( $step_id );
-            // Flushed once after the whole import instead of per step; clear_cache() globs and
-            // unlinks the entire Elementor CSS directory on every call.
-            $this->needs_elementor_cache_flush = true;
-        }
-
-        if ( 'divi-builder' === $builder_type && class_exists( '\WPFunnels\Batch\Divi\Wpfnl_Divi_Source' ) ) {
-            $divi_source = new \WPFunnels\Batch\Divi\Wpfnl_Divi_Source;
-            $divi_source->import_single_template( $step_id );
-        }
-
-        if ( 'oxygen' === $builder_type && class_exists( '\WPFunnels\Batch\Oxygen\Wpfnl_Oxygen_Source' ) ) {
-            $oxygen_source = new \WPFunnels\Batch\Oxygen\Wpfnl_Oxygen_Source;
-            $oxygen_source->import_single_template( $step_id );
-        }
+        return $result;
     }
 
 
     /**
-     * Import Funnel data and create
+     * Import a funnel export file.
      *
-     * @param string $file   Absolute path to the uploaded import file.
-     * @param string $run_id Run id minted when the job was scheduled. Empty for jobs queued by
-     *                       a version before 2.5.16, which fire this hook with one argument —
-     *                       in that case a run id is minted here so the UI is not left blind.
+     * The Action Scheduler job passes the run id `start_run()` minted and runs one chunk; the
+     * chunk queues the next until the file is done. Called with the file alone — the MCP
+     * import tool, or a job queued before 2.5.16 — it starts a run and imports the whole file
+     * before returning, as it always did.
+     *
+     * @param string $file   Absolute path to the import file.
+     * @param string $run_id Run id from `start_run()`.
      *
      * @return true
      * @since  1.7.5
      */
     public function import_funnels( $file, $run_id = '' ) {
-        $file_data = [];
-        if( file_exists( $file ) ) {
-            $file_data = json_decode( file_get_contents( $file ), true );
-            unlink( $file );
-        }
-        $failed = false;
-
-        $payload = self::normalize_import_payload( $file_data );
-
-        if( is_wp_error( $payload ) ) {
-            $this->finish_import( $run_id, true, $payload->get_error_message() );
+        if( '' !== (string) $run_id ) {
+            $this->run_chunk( $run_id );
             return true;
         }
 
-        $file_data = $payload[ 'funnels' ];
-
-        // Adopt the record seeded at schedule time, or start one when this job predates the
-        // run-id argument. Either way the worker owns the record from here on.
-        $this->status = self::get_import_status();
-        if( !$run_id || empty( $this->status[ 'run_id' ] ) || $this->status[ 'run_id' ] !== $run_id ) {
-            $run_id       = $run_id ? $run_id : uniqid( 'imp_', true );
-            $this->status = [
-                'run_id'   => $run_id,
-                'started'  => time(),
-                'file'     => $file,
-                'user_id'  => get_current_user_id(),
-                'source'   => $payload[ 'meta' ],
-                'imported' => [],
-                'failed'   => [],
-            ];
+        $run_id = $this->start_run( $file );
+        if( '' === $run_id ) {
+            return true;
         }
 
-        $total_steps = 0;
-        foreach( $file_data as $data ) {
-            $total_steps += isset( $data[ 'steps_data' ] ) ? count( $data[ 'steps_data' ] ) : 0;
+        do {
+            $done = $this->run_chunk( $run_id, self::NO_LIMIT );
+        } while( false === $done );
+
+        return true;
+    }
+
+
+    /**
+     * Seed the status record of a new run on an uploaded file.
+     *
+     * @param string $file Absolute path to the import file, inside the import folder.
+     *
+     * @return string Run id, or '' when the file is not an import file.
+     * @since 3.13.12
+     */
+    public function start_run( $file ) {
+        if( !self::is_import_file( $file ) ) {
+            return '';
         }
 
-        $done_funnels   = 0;
-        $done_steps     = 0;
-        $failed_funnels = [];
-        // Per-cap latch: once the free plan's limit is reached, every later funnel of that
-        // type is skipped without re-running the count query.
-        $limit_hit      = [ 'funnel' => false, 'store_checkout' => false ];
+        $run_id = uniqid( 'imp_', true );
+        $totals = $this->count_payload_totals( $file );
 
+        delete_option( self::LOCK_OPTION );
+        $this->status            = [];
+        $this->status_last_write = 0;
         $this->set_import_status(
             [
-                'state'         => 'running',
-                'total_funnels' => count( $file_data ),
+                'run_id'        => $run_id,
+                'state'         => 'queued',
+                'started'       => time(),
+                'file'          => $file,
+                'user_id'       => get_current_user_id(),
+                'source'        => $totals[ 'source' ],
+                'total_funnels' => $totals[ 'funnels' ],
                 'done_funnels'  => 0,
-                'total_steps'   => $total_steps,
+                'total_steps'   => $totals[ 'steps' ],
                 'done_steps'    => 0,
-                'label'         => __( 'Starting import…', 'wpfnl' ),
+                'label'         => __( 'Preparing import…', 'wpfnl' ),
+                'message'       => '',
+                'imported'      => [],
+                'failed'        => [],
+                'cursor'        => self::new_cursor( 0 ),
             ]
         );
 
-        if( is_array( $file_data ) ) {
-            $is_pro = apply_filters( 'wpfunnels/is_pro_license_activated', false );
-            foreach( $file_data as $data ) {
-                // normalize_import_payload() already rejects a payload with a funnel missing
-                // its id, so this is belt-and-braces — record and skip rather than abort.
-                if( empty( $data[ 'funnel_id' ] ) ) {
-                    $failed         = true;
-                    $failed_funnels = $this->append_failure( $failed_funnels, $data, 'invalid_funnel_data', __( 'Invalid funnel data.', 'wpfnl' ) );
-                    $this->set_import_status( [ 'failed' => $failed_funnels ] );
-                    continue;
-                }
+        return $run_id;
+    }
 
-                $this->set_import_status(
-                    [
-                        'label' => sprintf(
-                            /* translators: 1: funnel name, 2: current funnel number, 3: total funnels */
-                            __( 'Importing "%1$s" (%2$d of %3$d)…', 'wpfnl' ),
-                            isset( $data[ 'funnel_name' ] ) ? $data[ 'funnel_name' ] : __( 'Untitled', 'wpfnl' ),
-                            $done_funnels + 1,
-                            count( $file_data )
-                        ),
-                    ]
+
+    /**
+     * Run the next chunk of an import: units of work until the time budget is spent.
+     *
+     * A unit is creating a funnel, importing one of its steps, or finishing it. The cursor
+     * that says which unit is next lives in the status record, so a run carries on from where
+     * the last chunk stopped — in the next Action Scheduler job, or in the request the import
+     * modal sends while it is open, whichever comes first; a lock keeps them from running at
+     * once. At least one unit runs per chunk, so a run always moves.
+     *
+     * @param string   $run_id  Run to continue.
+     * @param int|null $seconds Time budget; null for the default, NO_LIMIT for the whole run.
+     *
+     * @return bool|null True when the run has finished, false when units remain, null when
+     *                   this call did nothing (another chunk holds the lock, or the run is gone).
+     * @since 3.13.12
+     */
+    public function run_chunk( $run_id, $seconds = null ) {
+        $record = self::get_import_status();
+
+        if( empty( $record[ 'run_id' ] ) || $record[ 'run_id' ] !== $run_id
+            || in_array( isset( $record[ 'state' ] ) ? $record[ 'state' ] : '', [ 'completed', 'failed' ], true ) ) {
+            return null;
+        }
+
+        if( !self::acquire_lock( $run_id ) ) {
+            return null;
+        }
+
+        $this->status            = $record;
+        $this->status_last_write = 0;
+        $this->chunk_run_id      = $run_id;
+        if( !$this->shutdown_registered ) {
+            register_shutdown_function( [ $this, 'on_chunk_shutdown' ] );
+            $this->shutdown_registered = true;
+        }
+
+        try {
+            $done = $this->process_units( $run_id, null === $seconds ? self::chunk_budget() : (int) $seconds );
+        }
+        finally {
+            $this->chunk_run_id = '';
+            self::release_lock( $run_id );
+        }
+
+        if( false === $done ) {
+            self::queue_next_chunk( $record[ 'file' ], $run_id );
+        }
+
+        return $done;
+    }
+
+
+    /**
+     * The loop of `run_chunk()`.
+     *
+     * @param string $run_id  Run id.
+     * @param int    $seconds Time budget, NO_LIMIT for the whole run.
+     *
+     * @return bool|null See `run_chunk()`.
+     * @since 3.13.12
+     */
+    private function process_units( $run_id, $seconds ) {
+        $payload = self::read_payload( $this->status[ 'file' ] );
+
+        if( is_wp_error( $payload ) ) {
+            $this->finish_import( $run_id, true, $payload->get_error_message() );
+            self::delete_import_file( $this->status[ 'file' ] );
+            return true;
+        }
+
+        $funnels  = $payload[ 'funnels' ];
+        $cursor   = isset( $this->status[ 'cursor' ] ) && is_array( $this->status[ 'cursor' ] ) ? $this->status[ 'cursor' ] : self::new_cursor( 0 );
+        $deadline = time() + max( 0, $seconds );
+        $units    = 0;
+
+        while( $cursor[ 'funnel' ] < count( $funnels ) ) {
+            if( $units > 0 && self::NO_LIMIT !== $seconds && time() >= $deadline ) {
+                break;
+            }
+
+            // Cancelled, or replaced by a new run: undo the funnel in hand and stop without
+            // writing, so the record of the run that replaced this one is left alone.
+            if( !self::run_is_current( $run_id ) ) {
+                if( $cursor[ 'funnel_id' ] ) {
+                    $this->rollback_funnel( $cursor[ 'funnel_id' ], array_values( $cursor[ 'step_map' ] ) );
+                }
+                return null;
+            }
+
+            // Counted before the work, so a worker the host kills mid-unit leaves it counted.
+            $cursor[ 'attempts' ]++;
+            $this->set_import_status( [ 'state' => 'running', 'cursor' => $cursor ] );
+
+            $cursor = $this->run_unit( $funnels, $cursor );
+            $cursor[ 'attempts' ] = 0;
+            $units++;
+        }
+
+        if( !self::run_is_current( $run_id ) ) {
+            return null;
+        }
+
+        if( $cursor[ 'funnel' ] < count( $funnels ) ) {
+            // Until the next chunk starts the run is waiting, not stuck.
+            $this->set_import_status( [ 'state' => 'queued', 'cursor' => $cursor ] );
+            return false;
+        }
+
+        if( !empty( $cursor[ 'flush_elementor' ] ) && class_exists( '\Elementor\Plugin' ) ) {
+            // Once for the whole import: clear_cache() unlinks the entire Elementor CSS folder.
+            Plugin::$instance->files_manager->clear_cache();
+        }
+
+        $failures = isset( $this->status[ 'failed' ] ) ? (array) $this->status[ 'failed' ] : [];
+        $imported = isset( $this->status[ 'imported' ] ) ? (array) $this->status[ 'imported' ] : [];
+        $partial  = array_filter(
+            $imported,
+            function( $item ) {
+                return isset( $item[ 'status' ] ) && 'partial' === $item[ 'status' ];
+            }
+        );
+
+        $this->set_import_status( [ 'cursor' => $cursor ] );
+        $this->finish_import( $run_id, !empty( $failures ) || !empty( $partial ), $this->build_outcome_message( count( $imported ), $failures ) );
+        self::delete_import_file( $this->status[ 'file' ] );
+
+        return true;
+    }
+
+
+    /**
+     * Run the unit the cursor points at and move the cursor past it.
+     *
+     * A unit that already killed its worker MAX_UNIT_ATTEMPTS times is skipped instead.
+     *
+     * @param array $funnels Funnels of the payload.
+     * @param array $cursor  Cursor, its attempt already counted.
+     *
+     * @return array The next cursor.
+     * @since 3.13.12
+     */
+    private function run_unit( $funnels, $cursor ) {
+        $data       = $funnels[ $cursor[ 'funnel' ] ];
+        $steps      = isset( $data[ 'steps_data' ] ) && is_array( $data[ 'steps_data' ] ) ? array_values( $data[ 'steps_data' ] ) : [];
+        $timed_out  = $cursor[ 'attempts' ] > self::MAX_UNIT_ATTEMPTS;
+
+        // Create the funnel.
+        if( !$cursor[ 'funnel_id' ] ) {
+            if( $timed_out ) {
+                return $this->fail_funnel( $cursor, $data, 'funnel_timeout', __( 'The server stopped while creating this funnel, twice. It was skipped.', 'wpfnl' ) );
+            }
+
+            $limit = $this->free_limit_failure( $data );
+            if( $limit ) {
+                return $this->fail_funnel( $cursor, $data, $limit[ 0 ], $limit[ 1 ] );
+            }
+
+            $this->set_import_status(
+                [
+                    'label'      => sprintf(
+                        /* translators: 1: funnel name, 2: current funnel number, 3: total funnels */
+                        __( 'Importing "%1$s" (%2$d of %3$d)…', 'wpfnl' ),
+                        isset( $data[ 'funnel_name' ] ) ? $data[ 'funnel_name' ] : __( 'Untitled', 'wpfnl' ),
+                        $cursor[ 'funnel' ] + 1,
+                        count( $funnels )
+                    ),
+                    'incomplete' => isset( $data[ 'funnel_name' ] ) ? $data[ 'funnel_name' ] : '',
+                ]
+            );
+
+            try {
+                $funnel_id = $this->create_import_funnel( $data );
+            }
+            catch( \Throwable $e ) {
+                $funnel_id = new \WP_Error( 'exception', $e->getMessage() );
+            }
+
+            if( is_wp_error( $funnel_id ) ) {
+                return $this->fail_funnel( $cursor, $data, $funnel_id->get_error_code(), $funnel_id->get_error_message() );
+            }
+
+            $cursor[ 'funnel_id' ] = $funnel_id;
+            $cursor[ 'warnings' ]  = $this->dependency_warnings( $data );
+
+            return $cursor;
+        }
+
+        // Import the next step.
+        if( $cursor[ 'step' ] < count( $steps ) ) {
+            $step_data = $steps[ $cursor[ 'step' ] ];
+            $title     = is_array( $step_data ) && !empty( $step_data[ 'title' ] ) ? $step_data[ 'title' ] : __( 'Untitled step', 'wpfnl' );
+            $cursor[ 'step' ]++;
+            $this->status[ 'done_steps' ] = ( isset( $this->status[ 'done_steps' ] ) ? (int) $this->status[ 'done_steps' ] : 0 ) + 1;
+
+            if( $timed_out ) {
+                $cursor[ 'failed_steps' ]++;
+                $cursor[ 'warnings' ][] = self::warning(
+                    'step_timeout',
+                    /* translators: %s: step title */
+                    sprintf( __( 'Step "%s" was skipped: the server stopped while importing it, twice.', 'wpfnl' ), $title )
                 );
+                return $cursor;
+            }
 
-                // Free-plan caps skip this funnel rather than aborting the run, so the rest
-                // of the file still imports. Once a cap is hit every later funnel of that type
-                // hits it too, so the count query is not repeated.
-                if( !$is_pro ) {
-                    $imported_type   = isset( $data['funnel_meta']['_wpfnl_funnel_type'][0] ) ? $data['funnel_meta']['_wpfnl_funnel_type'][0] : '';
-                    $is_importing_sc = ( 'store_checkout' === $imported_type );
-                    $cap_key         = $is_importing_sc ? 'store_checkout' : 'funnel';
+            try {
+                $response = $this->import_step( $cursor[ 'funnel_id' ], $step_data );
+            }
+            catch( \Throwable $e ) {
+                $response = new \WP_Error( 'exception', $e->getMessage() );
+            }
 
-                    if( !$limit_hit[ $cap_key ] ) {
-                        $current_count = $is_importing_sc
-                            ? \WPFunnels\Wpfnl_functions::count_store_checkout_funnels()
-                            : \WPFunnels\Wpfnl_functions::count_non_store_checkout_funnels();
-
-                        if( $current_count >= 3 ) {
-                            $limit_hit[ $cap_key ] = true;
-                        }
-                    }
-
-                    if( $limit_hit[ $cap_key ] ) {
-                        $failed         = true;
-                        $failed_funnels = $this->append_failure(
-                            $failed_funnels,
-                            $data,
-                            $is_importing_sc ? 'free_limit_store_checkouts' : 'free_limit_funnels',
-                            $is_importing_sc
-                                ? __( 'Skipped: the free plan allows 3 store checkouts.', 'wpfnl' )
-                                : __( 'Skipped: the free plan allows 3 funnels.', 'wpfnl' )
-                        );
-                        $this->set_import_status( [ 'failed' => $failed_funnels ] );
-                        continue;
-                    }
-                }
-
-                try {
-                    $result = $this->import_single_funnel( $data, $done_steps );
-                }
-                catch( \Throwable $e ) {
-                    // One malformed funnel must not take the whole file down with it.
-                    $failed         = true;
-                    $failed_funnels = $this->append_failure( $failed_funnels, $data, 'exception', $e->getMessage() );
-                    $this->set_import_status( [ 'failed' => $failed_funnels ] );
-                    continue;
-                }
-
-                if( is_wp_error( $result ) ) {
-                    $failed         = true;
-                    $failed_funnels = $this->append_failure( $failed_funnels, $data, $result->get_error_code(), $result->get_error_message() );
-                    $this->set_import_status( [ 'failed' => $failed_funnels ] );
-                    continue;
-                }
-
-                if( $result[ 'failed_steps' ] > 0 ) {
-                    $failed = true;
-                }
-
-                $done_funnels++;
-                $imported   = isset( $this->status[ 'imported' ] ) ? (array) $this->status[ 'imported' ] : [];
-                $imported[] = [
-                    'source_id'    => $data[ 'funnel_id' ],
-                    'new_id'       => $result[ 'funnel_id' ],
-                    'name'         => get_the_title( $result[ 'funnel_id' ] ),
-                    'steps'        => $result[ 'steps' ],
-                    'failed_steps' => $result[ 'failed_steps' ],
-                    'status'       => $result[ 'failed_steps' ] > 0 ? 'partial' : 'ok',
-                    'edit_url'     => \WPFunnels\Wpfnl_functions::get_funnel_edit_url( $result[ 'funnel_id' ] ),
-                ];
-
-                $this->set_import_status(
-                    [
-                        'done_funnels' => $done_funnels,
-                        'done_steps'   => $done_steps,
-                        'imported'     => $imported,
-                    ]
+            if( is_wp_error( $response ) || !isset( $response[ 'id' ], $response[ 'title' ], $response[ 'type' ] ) ) {
+                $cursor[ 'failed_steps' ]++;
+                $cursor[ 'warnings' ][] = self::warning(
+                    is_wp_error( $response ) ? $response->get_error_code() : 'step_create_failed',
+                    sprintf(
+                        /* translators: 1: step title, 2: reason */
+                        __( 'Step "%1$s" was skipped: %2$s', 'wpfnl' ),
+                        $title,
+                        is_wp_error( $response ) ? $response->get_error_message() : __( 'The step could not be created.', 'wpfnl' )
+                    )
                 );
+                return $cursor;
+            }
+
+            $cursor[ 'step_map' ][ (string) $step_data[ 'id' ] ] = $response[ 'id' ];
+            $cursor[ 'order' ][] = [
+                'id'        => $response[ 'id' ],
+                'step_type' => $response[ 'type' ],
+                'name'      => $response[ 'title' ],
+            ];
+
+            if( !empty( $response[ 'warning' ] ) ) {
+                $cursor[ 'warnings' ][] = self::warning(
+                    'images_not_copied',
+                    /* translators: 1: step title, 2: reason */
+                    sprintf( __( 'Images on step "%1$s" could not be copied to this site: %2$s', 'wpfnl' ), $title, $response[ 'warning' ] )
+                );
+            }
+            if( !empty( $response[ 'elementor' ] ) ) {
+                $cursor[ 'flush_elementor' ] = true;
+            }
+
+            return $cursor;
+        }
+
+        // Finish the funnel.
+        try {
+            $result = $this->finish_import_funnel( $data, $cursor );
+        }
+        catch( \Throwable $e ) {
+            $result = new \WP_Error( 'exception', $e->getMessage() );
+        }
+
+        if( is_wp_error( $result ) ) {
+            return $this->fail_funnel( $cursor, $data, $result->get_error_code(), $result->get_error_message() );
+        }
+
+        $imported   = isset( $this->status[ 'imported' ] ) ? (array) $this->status[ 'imported' ] : [];
+        $imported[] = [
+            'source_id'    => $data[ 'funnel_id' ],
+            'new_id'       => $cursor[ 'funnel_id' ],
+            'name'         => get_the_title( $cursor[ 'funnel_id' ] ),
+            'steps'        => count( $cursor[ 'order' ] ),
+            'failed_steps' => $cursor[ 'failed_steps' ],
+            'status'       => $cursor[ 'failed_steps' ] > 0 ? 'partial' : 'ok',
+            'warnings'     => array_values( $cursor[ 'warnings' ] ),
+            'edit_url'     => Wpfnl_functions::get_funnel_edit_url( $cursor[ 'funnel_id' ] ),
+        ];
+
+        $this->status[ 'imported' ]     = $imported;
+        $this->status[ 'done_funnels' ] = count( $imported );
+        $this->status[ 'incomplete' ]   = '';
+
+        return self::new_cursor( $cursor[ 'funnel' ] + 1, $cursor );
+    }
+
+
+    /**
+     * Create the funnel post of an exported funnel and copy its meta.
+     *
+     * Until `finish_import_funnel()` runs it is a draft titled "… (incomplete import)" and
+     * carries INCOMPLETE_META, so a run that dies leaves an honestly labelled draft — never a
+     * live, half-built funnel — and cancelling or starting another run deletes it.
+     *
+     * @param array $data Funnel payload.
+     *
+     * @return int|\WP_Error Funnel id.
+     * @since 3.13.12
+     */
+    private function create_import_funnel( $data ) {
+        $store       = Wpfnl::$instance->funnel_store;
+        $funnel_name = !empty( $data[ 'funnel_name' ] ) ? $data[ 'funnel_name' ] : __( 'New Funnel', 'wpfnl' );
+        $funnel_id   = $store->create( $funnel_name );
+
+        if( !$funnel_id || is_wp_error( $funnel_id ) ) {
+            return new \WP_Error( 'funnel_create_failed', __( 'The funnel could not be created.', 'wpfnl' ) );
+        }
+
+        update_post_meta( $funnel_id, self::INCOMPLETE_META, $this->status[ 'run_id' ] );
+        wp_update_post(
+            [
+                'ID'          => $funnel_id,
+                'post_status' => 'draft',
+                /* translators: %s: funnel name */
+                'post_title'  => sprintf( __( '%s (incomplete import)', 'wpfnl' ), wp_strip_all_tags( $funnel_name ) ),
+            ]
+        );
+
+        $store->update_meta( $funnel_id, '_is_imported', 'yes' );
+
+        $exclude_meta = [ '_is_imported', '_steps_order', '_steps', '_funnel_data', 'funnel_data', self::INCOMPLETE_META ];
+        foreach( $data[ 'funnel_meta' ] as $meta_key => $meta ) {
+            if( !isset( $meta[ 0 ] ) || in_array( $meta_key, $exclude_meta, true )
+                || in_array( $meta_key, Wpfnl_functions::VOLATILE_TRANSFER_META_KEYS, true ) ) {
+                continue;
+            }
+            $store->update_meta( $funnel_id, $meta_key, $this->safe_maybe_unserialize( $meta[ 0 ] ) );
+        }
+
+        return (int) $funnel_id;
+    }
+
+
+    /**
+     * Wire the imported steps into their funnel and publish it under its real name.
+     *
+     * @param array $data   Funnel payload.
+     * @param array $cursor Cursor with the funnel's new step ids.
+     *
+     * @return true|\WP_Error
+     * @since 3.13.12
+     */
+    private function finish_import_funnel( $data, $cursor ) {
+        $funnel_id = (int) $cursor[ 'funnel_id' ];
+
+        // A funnel whose every step failed is an empty shell nobody wants in their list.
+        if( !empty( $data[ 'steps_data' ] ) && empty( $cursor[ 'order' ] ) ) {
+            return new \WP_Error( 'all_steps_failed', __( 'None of the steps in this funnel could be imported.', 'wpfnl' ) );
+        }
+
+        $funnel_data = [];
+        foreach( [ 'funnel_data', '_funnel_data' ] as $key ) {
+            if( isset( $data[ 'funnel_meta' ][ $key ][ 0 ] ) ) {
+                $funnel_data = $this->safe_maybe_unserialize( $data[ 'funnel_meta' ][ $key ][ 0 ] );
             }
         }
 
-        // Flush Elementor's file cache once for the whole import. clear_cache() unlinks the
-        // entire Elementor CSS directory and runs three delete_post_meta_by_key() sweeps, so
-        // doing it per step multiplied that by the step count.
-        if( $this->needs_elementor_cache_flush && class_exists( '\Elementor\Plugin' ) ) {
-            Plugin::$instance->files_manager->clear_cache();
-            $this->needs_elementor_cache_flush = false;
+        $step_map = [];
+        foreach( $cursor[ 'step_map' ] as $old => $new ) {
+            $step_map[ is_numeric( $old ) ? (int) $old : $old ] = $new;
         }
 
-        $this->finish_import( $run_id, $failed, $this->build_outcome_message( $done_funnels, $failed_funnels ) );
+        $this->update_funnel_data( $step_map, $funnel_id, $funnel_data );
+        update_post_meta( $funnel_id, '_steps_order', $cursor[ 'order' ] );
+        update_post_meta( $funnel_id, '_steps', $cursor[ 'order' ] );
+
+        if( method_exists( 'WPFunnels\Wpfnl_functions', 'generate_first_step' ) ) {
+            Wpfnl_functions::generate_first_step( $funnel_id, [] );
+        }
+
+        wp_update_post(
+            [
+                'ID'          => $funnel_id,
+                'post_status' => 'publish',
+                'post_title'  => wp_strip_all_tags( !empty( $data[ 'funnel_name' ] ) ? $data[ 'funnel_name' ] : __( 'New Funnel', 'wpfnl' ) ),
+            ]
+        );
+        delete_post_meta( $funnel_id, self::INCOMPLETE_META );
+
         return true;
+    }
+
+
+    /**
+     * Record a funnel as not imported, undo what was created for it, and move to the next.
+     *
+     * @param array  $cursor  Cursor.
+     * @param array  $data    Funnel payload.
+     * @param string $code    Reason code.
+     * @param string $message Reason.
+     *
+     * @return array The next cursor.
+     * @since 3.13.12
+     */
+    private function fail_funnel( $cursor, $data, $code, $message ) {
+        if( $cursor[ 'funnel_id' ] ) {
+            $this->rollback_funnel( $cursor[ 'funnel_id' ], array_values( $cursor[ 'step_map' ] ) );
+        }
+
+        $this->status[ 'failed' ]     = $this->append_failure( isset( $this->status[ 'failed' ] ) ? (array) $this->status[ 'failed' ] : [], $data, $code, $message );
+        $this->status[ 'incomplete' ] = '';
+        $this->status[ 'done_steps' ] = ( isset( $this->status[ 'done_steps' ] ) ? (int) $this->status[ 'done_steps' ] : 0 )
+            + max( 0, count( isset( $data[ 'steps_data' ] ) ? (array) $data[ 'steps_data' ] : [] ) - $cursor[ 'step' ] );
+
+        return self::new_cursor( $cursor[ 'funnel' ] + 1, $cursor );
+    }
+
+
+    /**
+     * The free plan's cap, when this funnel would go over it.
+     *
+     * @param array $data Funnel payload.
+     *
+     * @return array|null `[ code, message ]`.
+     * @since 3.13.12
+     */
+    private function free_limit_failure( $data ) {
+        if( apply_filters( 'wpfunnels/is_pro_license_activated', false ) ) {
+            return null;
+        }
+
+        $type = isset( $data[ 'funnel_meta' ][ '_wpfnl_funnel_type' ][ 0 ] ) ? $data[ 'funnel_meta' ][ '_wpfnl_funnel_type' ][ 0 ] : '';
+        if( 'store_checkout' === $type ) {
+            return Wpfnl_functions::count_store_checkout_funnels() >= 3
+                ? [ 'free_limit_store_checkouts', __( 'Skipped: the free plan allows 3 store checkouts.', 'wpfnl' ) ]
+                : null;
+        }
+
+        return Wpfnl_functions::count_non_store_checkout_funnels() >= 3
+            ? [ 'free_limit_funnels', __( 'Skipped: the free plan allows 3 funnels.', 'wpfnl' ) ]
+            : null;
+    }
+
+
+    /**
+     * What this site lacks to show the funnel as it was built: a page builder, WooCommerce,
+     * the products an export never carries, or remote downloads for its images.
+     *
+     * @param array $data Funnel payload.
+     *
+     * @return array List of `{ code, message }`.
+     * @since 3.13.12
+     */
+    private function dependency_warnings( $data ) {
+        $warnings      = [];
+        $missing       = [];
+        $has_builder   = false;
+        $sells         = false;
+        $builder_names = [
+            'elementor'    => 'Elementor',
+            'divi-builder' => 'Divi',
+            'bricks'       => 'Bricks',
+            'oxygen'       => 'Oxygen',
+        ];
+
+        foreach( (array) $data[ 'steps_data' ] as $step ) {
+            if( !is_array( $step ) ) {
+                continue;
+            }
+            $builder = $this->builder_in_meta( $step );
+            if( '' !== $builder ) {
+                $has_builder = true;
+                if( !self::builder_available( $builder ) ) {
+                    $missing[ $builder ] = $builder_names[ $builder ];
+                }
+            }
+            if( isset( $step[ 'type' ] ) && in_array( $step[ 'type' ], [ 'checkout', 'upsell', 'downsell' ], true ) ) {
+                $sells = true;
+            }
+        }
+
+        foreach( $missing as $name ) {
+            $warnings[] = self::warning(
+                'missing_builder',
+                /* translators: %s: page builder name */
+                sprintf( __( 'Built with %s, which is not active on this site. Install and activate it, or these steps will not display as designed.', 'wpfnl' ), $name )
+            );
+        }
+
+        $type = isset( $data[ 'funnel_meta' ][ '_wpfnl_funnel_type' ][ 0 ] ) ? $data[ 'funnel_meta' ][ '_wpfnl_funnel_type' ][ 0 ] : '';
+        if( 'wc' === $type && !Wpfnl_functions::is_wc_active() ) {
+            $warnings[] = self::warning( 'missing_woocommerce', __( 'This is a WooCommerce funnel, but WooCommerce is not active. Activate it before you publish the funnel.', 'wpfnl' ) );
+        }
+        elseif( $sells && 'wc' === $type ) {
+            $warnings[] = self::warning( 'products_not_exported', __( 'Products are not part of an export. Add them again to the checkout, upsell and downsell steps.', 'wpfnl' ) );
+        }
+
+        if( ( $has_builder || 'gutenberg' === Wpfnl_functions::get_builder_type() ) && !ini_get( 'allow_url_fopen' ) ) {
+            $warnings[] = self::warning( 'images_not_copied', __( 'Images were not copied to this site: the server blocks remote downloads (allow_url_fopen is off), so they still load from the original site.', 'wpfnl' ) );
+        }
+
+        return $warnings;
+    }
+
+
+    /**
+     * Whether a page builder's plugin or theme is active.
+     *
+     * @param string $builder Builder slug from `builder_in_meta()`.
+     *
+     * @return bool
+     * @since 3.13.12
+     */
+    private static function builder_available( $builder ) {
+        switch( $builder ) {
+            case 'elementor':
+                return Wpfnl_functions::is_elementor_active();
+            case 'divi-builder':
+                return defined( 'ET_BUILDER_VERSION' ) || Wpfnl_functions::is_divi5_active();
+            case 'bricks':
+                return defined( 'BRICKS_VERSION' );
+            case 'oxygen':
+                return defined( 'CT_VERSION' );
+        }
+
+        return true;
+    }
+
+
+    /**
+     * A `{ code, message }` warning.
+     *
+     * @param string $code    Code.
+     * @param string $message Message.
+     *
+     * @return array
+     * @since 3.13.12
+     */
+    private static function warning( $code, $message ) {
+        return [
+            'code'    => $code,
+            'message' => $message,
+        ];
+    }
+
+
+    /**
+     * Cursor at the start of a funnel.
+     *
+     * @param int   $funnel   Funnel index.
+     * @param array $previous Cursor to carry run-wide flags from.
+     *
+     * @return array
+     * @since 3.13.12
+     */
+    private static function new_cursor( $funnel, $previous = [] ) {
+        return [
+            'funnel'          => (int) $funnel,
+            'funnel_id'       => 0,
+            'step'            => 0,
+            'step_map'        => [],
+            'order'           => [],
+            'failed_steps'    => 0,
+            'warnings'        => [],
+            'attempts'        => 0,
+            'flush_elementor' => !empty( $previous[ 'flush_elementor' ] ),
+        ];
+    }
+
+
+    /**
+     * Seconds a chunk may work: CHUNK_SECONDS, but no more than half of PHP's time limit.
+     *
+     * @return int
+     * @since 3.13.12
+     */
+    private static function chunk_budget() {
+        $budget = self::CHUNK_SECONDS;
+        $limit  = (int) ini_get( 'max_execution_time' );
+
+        if( $limit > 0 ) {
+            $budget = min( $budget, max( 5, (int) floor( $limit / 2 ) ) );
+        }
+
+        /**
+         * Seconds one import chunk may work before handing over to the next.
+         *
+         * @param int $budget Seconds. 0 runs a single unit per chunk.
+         *
+         * @since 3.13.12
+         */
+        return max( 0, (int) apply_filters( 'wpfunnels/import_chunk_seconds', $budget ) );
+    }
+
+
+    /**
+     * Continue the current run for the import modal's poll, then report on it.
+     *
+     * @param string $run_id Run the modal follows.
+     *
+     * @return array Status payload.
+     * @since 3.13.12
+     */
+    public function continue_run( $run_id ) {
+        if( '' !== (string) $run_id ) {
+            $this->run_chunk( $run_id, min( self::chunk_budget(), self::REQUEST_CHUNK_SECONDS ) );
+        }
+
+        return self::get_status_payload( $run_id );
+    }
+
+
+    /**
+     * Shutdown handler of a chunk: when PHP died inside one (the host's time limit, memory),
+     * free the lock and queue the next chunk, so the run resumes — its attempt counted.
+     *
+     * @return void
+     * @since 3.13.12
+     */
+    public function on_chunk_shutdown() {
+        if( '' === $this->chunk_run_id ) {
+            return;
+        }
+
+        $run_id             = $this->chunk_run_id;
+        $this->chunk_run_id = '';
+        self::release_lock( $run_id );
+
+        $record = self::get_import_status();
+        if( isset( $record[ 'run_id' ], $record[ 'file' ] ) && $record[ 'run_id' ] === $run_id ) {
+            self::queue_next_chunk( $record[ 'file' ], $run_id );
+        }
+    }
+
+
+    /**
+     * Queue the next chunk's job, unless one is already waiting.
+     *
+     * Only pending jobs count: the job running this chunk is itself still "scheduled".
+     *
+     * @param string $file   Import file.
+     * @param string $run_id Run id.
+     *
+     * @return void
+     * @since 3.13.12
+     */
+    private static function queue_next_chunk( $file, $run_id ) {
+        if( !function_exists( 'as_enqueue_async_action' ) ) {
+            return;
+        }
+
+        if( function_exists( 'as_get_scheduled_actions' ) && class_exists( '\ActionScheduler_Store' ) ) {
+            $pending = as_get_scheduled_actions(
+                [
+                    'hook'     => 'wpfnl_import_funnels',
+                    'status'   => \ActionScheduler_Store::STATUS_PENDING,
+                    'per_page' => 1,
+                ],
+                'ids'
+            );
+            if( !empty( $pending ) ) {
+                return;
+            }
+        }
+
+        as_enqueue_async_action( 'wpfnl_import_funnels', [ $file, $run_id ], 'wpfunnels-import' );
+    }
+
+
+    /**
+     * Take the run's lock: an atomic insert, or the takeover of a lock older than LOCK_TTL.
+     *
+     * @param string $run_id Run id.
+     *
+     * @return bool
+     * @since 3.13.12
+     */
+    private static function acquire_lock( $run_id ) {
+        global $wpdb;
+
+        $value = $run_id . '|' . time();
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $taken = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", self::LOCK_OPTION, $value ) );
+
+        if( !$taken ) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+            $current = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", self::LOCK_OPTION ) );
+            $parts   = explode( '|', $current );
+            $since   = isset( $parts[ 1 ] ) ? (int) $parts[ 1 ] : 0;
+
+            if( time() - $since > self::LOCK_TTL ) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+                $taken = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s", $value, self::LOCK_OPTION, $current ) );
+            }
+        }
+
+        wp_cache_delete( self::LOCK_OPTION, 'options' );
+
+        return (bool) $taken;
+    }
+
+
+    /**
+     * Release the run's lock, if this run holds it.
+     *
+     * @param string $run_id Run id.
+     *
+     * @return void
+     * @since 3.13.12
+     */
+    private static function release_lock( $run_id ) {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+        $wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value LIKE %s", self::LOCK_OPTION, $wpdb->esc_like( $run_id . '|' ) . '%' ) );
+        wp_cache_delete( self::LOCK_OPTION, 'options' );
+    }
+
+
+    /**
+     * Whether the stored record still belongs to this run.
+     *
+     * @param string $run_id Run id.
+     *
+     * @return bool
+     * @since 3.13.12
+     */
+    private static function run_is_current( $run_id ) {
+        $record = self::get_import_status();
+
+        return isset( $record[ 'run_id' ] ) && $record[ 'run_id' ] === $run_id;
+    }
+
+
+    /**
+     * Decode and check an import file.
+     *
+     * @param string $file Import file.
+     *
+     * @return array|\WP_Error Normalised payload.
+     * @since 3.13.12
+     */
+    private static function read_payload( $file ) {
+        if( !self::is_import_file( $file ) ) {
+            return new \WP_Error( 'file_missing', __( 'The import file is no longer on the server. Upload it again.', 'wpfnl' ) );
+        }
+
+        return self::normalize_import_payload( json_decode( file_get_contents( $file ), true ) ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+    }
+
+
+    /**
+     * Whether a path is an existing file inside the import folder.
+     *
+     * @param string $file Path.
+     *
+     * @return bool
+     * @since 3.13.12
+     */
+    private static function is_import_file( $file ) {
+        $upload = wp_upload_dir();
+        $base   = realpath( trailingslashit( $upload[ 'basedir' ] ) . 'wpfunnels/import' );
+        $target = is_string( $file ) && '' !== $file ? realpath( $file ) : false;
+
+        return $base && $target && is_file( $target ) && 0 === strpos( $target, $base . DIRECTORY_SEPARATOR );
+    }
+
+
+    /**
+     * Delete the funnels a run left incomplete, with their steps.
+     *
+     * @return int Funnels deleted.
+     * @since 3.13.12
+     */
+    public static function rollback_incomplete() {
+        $funnel_ids = get_posts(
+            [
+                'post_type'   => WPFNL_FUNNELS_POST_TYPE,
+                'post_status' => 'any',
+                'numberposts' => -1,
+                'fields'      => 'ids',
+                'meta_key'    => self::INCOMPLETE_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+            ]
+        );
+
+        foreach( $funnel_ids as $funnel_id ) {
+            $step_ids = get_posts(
+                [
+                    'post_type'   => WPFNL_STEPS_POST_TYPE,
+                    'post_status' => 'any',
+                    'numberposts' => -1,
+                    'fields'      => 'ids',
+                    'meta_key'    => '_funnel_id', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+                    'meta_value'  => $funnel_id, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+                ]
+            );
+            foreach( $step_ids as $step_id ) {
+                wp_delete_post( $step_id, true );
+            }
+            wp_delete_post( $funnel_id, true );
+        }
+
+        return count( $funnel_ids );
     }
 
 
@@ -1109,118 +1880,6 @@ class Wpfnl_Import {
 
 
     /**
-     * Create one funnel and all of its steps.
-     *
-     * Extracted from the run loop so a `\Throwable` from any single funnel can be caught and
-     * turned into a skip, instead of taking down the whole import.
-     *
-     * @param array $data       One funnel entry from the payload.
-     * @param int   $done_steps Running step counter, updated by reference so progress keeps
-     *                          advancing across funnels.
-     *
-     * @return array|\WP_Error
-     * @since 2.5.16
-     */
-    private function import_single_funnel( $data, &$done_steps ) {
-        $funnel       = Wpfnl::$instance->funnel_store;
-        $exclude_meta = array( '_is_imported', '_steps_order', '_steps', '_funnel_data' );
-
-        $funnel_data = [];
-        $funnel_name = $data[ 'funnel_name' ] ?? 'New Funnel';
-        $funnel_id   = $funnel->create( $funnel_name );
-
-        if( !$funnel_id || is_wp_error( $funnel_id ) ) {
-            return new \WP_Error( 'funnel_create_failed', __( 'The funnel could not be created.', 'wpfnl' ) );
-        }
-
-        $funnel->update_meta( $funnel_id, '_is_imported', 'yes' );
-
-        $_new_step_ids   = [];
-        $_new_step_order = [];
-        $failed_steps    = 0;
-
-        try {
-            foreach( $data[ 'funnel_meta' ] as $meta_key => $meta ) {
-                if( !isset( $data[ 'funnel_meta' ][ $meta_key ][ 0 ] ) ) {
-                    continue;
-                }
-                if( in_array( $meta_key, Wpfnl_functions::VOLATILE_TRANSFER_META_KEYS, true ) ) {
-                    continue;
-                }
-                if( !in_array( $meta_key, $exclude_meta ) ) {
-                    $funnel->update_meta( $funnel_id, $meta_key, $this->safe_maybe_unserialize( $data[ 'funnel_meta' ][ $meta_key ][ 0 ] ) );
-                }
-                else {
-                    if( 'funnel_data' === $meta_key ) {
-                        $funnel_data = $this->safe_maybe_unserialize( $data[ 'funnel_meta' ][ $meta_key ][ 0 ] );
-                    }
-
-                    if( '_funnel_data' === $meta_key ) {
-                        $funnel_data = $this->safe_maybe_unserialize( $data[ 'funnel_meta' ][ $meta_key ][ 0 ] );
-                    }
-                }
-            }
-
-            $total_steps = count( $data[ 'steps_data' ] );
-
-            foreach( $data[ 'steps_data' ] as $step_data ) {
-                $response = $this->import_step( $funnel_id, $step_data );
-
-                if( is_wp_error( $response ) || !isset( $response[ 'id' ], $response[ 'title' ], $response[ 'type' ] ) ) {
-                    // Skip the step, keep the funnel: losing one step is better than losing the
-                    // funnel, and the result summary reports the funnel as partial.
-                    $failed_steps++;
-                    continue;
-                }
-
-                $_new_step_ids[ $step_data[ 'id' ] ] = $response[ 'id' ];
-                $_new_step_order[]                   = [
-                    'id'        => $response[ 'id' ],
-                    'step_type' => $response[ 'type' ],
-                    'name'      => $response[ 'title' ],
-                ];
-
-                // Throttled: an unbounded write here would mean one update_option() per step,
-                // which on a large funnel is pure DB churn.
-                $done_steps++;
-                $this->maybe_set_import_status( [ 'done_steps' => $done_steps ] );
-            }
-
-            // A funnel whose every step failed is an empty shell. Leaving it behind would put a
-            // broken entry in the funnel list that the user then has to find and delete.
-            if( $total_steps > 0 && 0 === count( $_new_step_order ) ) {
-                $this->rollback_funnel( $funnel_id, [] );
-
-                return new \WP_Error( 'all_steps_failed', __( 'None of the steps in this funnel could be imported.', 'wpfnl' ) );
-            }
-
-            $this->update_funnel_data( $_new_step_ids, $funnel_id, $funnel_data );
-            update_post_meta( $funnel_id, '_steps_order', $_new_step_order );
-            update_post_meta( $funnel_id, '_steps', $_new_step_order );
-
-            $instance = new Wpfnl_functions();
-            if( method_exists( $instance, 'generate_first_step' ) ) {
-                Wpfnl_functions::generate_first_step( $funnel_id, [] );
-            }
-
-            return [
-                'funnel_id'     => $funnel_id,
-                'steps'         => count( $_new_step_order ),
-                'failed_steps'  => $failed_steps,
-                'first_step_id' => isset( $_new_step_order[ 0 ][ 'id' ] ) ? $_new_step_order[ 0 ][ 'id' ] : '',
-            ];
-        }
-        catch( \Throwable $e ) {
-            // The funnel post already exists at this point, so without this a crash mid-import
-            // would leave a half-built funnel in the list. Clean it up, then let the caller
-            // record the failure and move on to the next funnel.
-            $this->rollback_funnel( $funnel_id, array_values( $_new_step_ids ) );
-            throw $e;
-        }
-    }
-
-
-    /**
      * Remove a funnel that could not be imported, along with any steps already created for it.
      *
      * @param int   $funnel_id Funnel to delete.
@@ -1281,7 +1940,9 @@ class Wpfnl_Import {
      * @param int   $funnel_id
      * @param array $step_data
      *
-     * @return array|\WP_Error `[ 'id', 'type', 'title' ]` on success. Returns a WP_Error rather
+     * @return array|\WP_Error `[ 'id', 'type', 'title', 'warning', 'elementor' ]` on success
+     *                         (`warning`: why its images were not copied, since 3.13.12).
+     *                         Returns a WP_Error rather
      *                         than a bare false since 2.5.16, so the caller can report *why* a
      *                         step was skipped in the import summary.
      * @since 1.7.5
@@ -1325,7 +1986,7 @@ class Wpfnl_Import {
             $sql_query_arr      = [];
             $is_enable_condition_meta_blank = false;
             $is_condition_exits = false;
-            foreach ($step_data['meta'] as $meta_key => $meta) {
+            foreach ( isset( $step_data['meta'] ) && is_array( $step_data['meta'] ) ? $step_data['meta'] : [] as $meta_key => $meta) {
 
                 if (isset($meta[0])) {
                     if (!in_array($meta_key, $exclude_meta)) {
@@ -1359,15 +2020,17 @@ class Wpfnl_Import {
                 update_post_meta($step_id, '_wpfnl_maybe_enable_condition', 'yes');
             }
 
-            $this->run_builder_post_import($step_id, $builder_type);
+            $builder_pass = $this->run_builder_post_import($step_id, $builder_type);
 
             delete_post_meta($step_id, '_funnel_id');
             update_post_meta($step_id, '_funnel_id', $funnel_id);
 
             return [
-                'id'    => $step_id,
-                'type'  => $step_type,
-                'title' => $title,
+                'id'        => $step_id,
+                'type'      => $step_type,
+                'title'     => $title,
+                'warning'   => $builder_pass[ 'warning' ],
+                'elementor' => $builder_pass[ 'elementor' ],
             ];
         }
 

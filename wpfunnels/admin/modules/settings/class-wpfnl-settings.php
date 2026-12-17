@@ -591,11 +591,29 @@ class Module extends Wpfnl_Admin_Module
 	}
 
 
+	/**
+	 * Reinstall an older WPFunnels release (admin-post handler).
+	 *
+	 * Replacing the plugin files is a plugin update, so it needs the
+	 * `update_plugins` capability on top of the nonce — funnel-manager roles
+	 * from Role Management must not be able to downgrade the plugin.
+	 *
+	 * @return void
+	 */
 	public function post_wpfunnels_rollback() {
+		if ( ! current_user_can( 'update_plugins' ) ) {
+			wp_die(
+				esc_html__( 'Sorry, you are not allowed to roll back WPFunnels.', 'wpfnl' ),
+				esc_html__( 'Rollback to Previous Version', 'wpfnl' ),
+				array( 'response' => 403 )
+			);
+		}
+
 		check_admin_referer( 'wpfunnels_rollback' );
 
-		$rollback_versions = $this->get_roll_back_versions();
-		if ( empty( $_GET['version'] ) || ! in_array( $_GET['version'], $rollback_versions ) ) {
+		$version           = isset( $_GET['version'] ) ? sanitize_text_field( wp_unslash( $_GET['version'] ) ) : '';
+		$rollback_versions = (array) $this->get_roll_back_versions();
+		if ( '' === $version || ! in_array( $version, $rollback_versions, true ) ) {
 			wp_die( esc_html__( 'Error occurred, The version selected is invalid. Try selecting different version.', 'wpfnl' ) );
 		}
 
@@ -603,10 +621,10 @@ class Module extends Wpfnl_Admin_Module
 
 		$rollback = new Rollback(
 			[
-				'version' => $_GET['version'],
+				'version' => $version,
 				'plugin_name' => WPFNL_BASE,
 				'plugin_slug' => $plugin_slug,
-				'package_url' => sprintf( 'https://downloads.wordpress.org/plugin/%1s.%2s.zip', $plugin_slug, $_GET['version'] ),
+				'package_url' => sprintf( 'https://downloads.wordpress.org/plugin/%1$s.%2$s.zip', $plugin_slug, $version ),
 			]
 		);
 

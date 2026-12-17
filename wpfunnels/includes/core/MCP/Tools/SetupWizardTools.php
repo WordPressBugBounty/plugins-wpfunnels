@@ -35,7 +35,7 @@ class SetupWizardTools {
 		return [
 			'wpfunnels/activate-plugin'        => [
 				'label'               => __( 'Activate Plugin', 'wpfnl' ),
-				'description'         => 'Activate a single already-installed plugin by its file path (e.g. "woocommerce/woocommerce.php"), the same action the setup wizard\'s per-plugin "Activate" buttons perform. The plugin must already be installed — this never downloads or installs anything.',
+				'description'         => 'Activate a single already-installed plugin by its file path (e.g. "woocommerce/woocommerce.php"), the same action the setup wizard\'s per-plugin "Activate" buttons perform. Only the plugins the setup wizard offers (WooCommerce, Elementor, Qubely, Divi Builder, Oxygen, Mail Mint, WPFunnels Pro) can be activated. The plugin must already be installed — this never downloads or installs anything.',
 				'input_schema'        => [
 					'type'       => 'object',
 					'properties' => [
@@ -47,7 +47,9 @@ class SetupWizardTools {
 					'required'   => [ 'plugin' ],
 				],
 				'execute_callback'    => [ __CLASS__, 'activatePlugin' ],
-				'permission_callback' => MCPHelper::currentUserCan( 'activate_plugins' ),
+				'permission_callback' => static function () {
+					return current_user_can( 'activate_plugins' );
+				},
 				'annotations'         => [ 'destructive' ],
 			],
 			'wpfunnels/activate-mail-mint'     => [
@@ -58,7 +60,9 @@ class SetupWizardTools {
 					'properties' => [],
 				],
 				'execute_callback'    => [ __CLASS__, 'activateMailMint' ],
-				'permission_callback' => MCPHelper::currentUserCan( 'activate_plugins' ),
+				'permission_callback' => static function () {
+					return current_user_can( 'activate_plugins' );
+				},
 				'annotations'         => [ 'destructive' ],
 			],
 			'wpfunnels/list-recommended-addons' => [
@@ -73,6 +77,33 @@ class SetupWizardTools {
 				'annotations'         => [ 'readonly' ],
 			],
 		];
+	}
+
+	/**
+	 * Plugins the AI assistant may activate: the ones the setup wizard
+	 * offers. Activating a plugin runs its code, so arbitrary plugins are
+	 * never allowed.
+	 *
+	 * @return string[] Plugin files relative to the plugins directory.
+	 * @since 3.13.11
+	 */
+	public static function activatablePlugins() {
+		$plugins = class_exists( '\\WPFunnels\\Admin\\SetupWizard' ) && method_exists( '\\WPFunnels\\Admin\\SetupWizard', 'get_activatable_plugins' )
+			? (array) \WPFunnels\Admin\SetupWizard::get_activatable_plugins()
+			: [ 'woocommerce/woocommerce.php', 'elementor/elementor.php', 'qubely/qubely.php', 'divi-builder/divi-builder.php', 'oxygen/functions.php' ];
+
+		$plugins[] = 'mail-mint/mail-mint.php';
+		$plugins[] = 'wpfunnels-pro/wpfnl-pro.php';
+
+		/**
+		 * Filter the plugins the AI assistant may activate.
+		 *
+		 * @since 3.13.11
+		 * @param string[] $plugins Plugin files.
+		 */
+		$plugins = apply_filters( 'wpfunnels/ai_activatable_plugins', $plugins );
+
+		return array_values( array_unique( array_filter( (array) $plugins, 'is_string' ) ) );
 	}
 
 	/**
@@ -105,6 +136,13 @@ class SetupWizardTools {
 
 		if ( ! function_exists( 'is_plugin_active' ) || ! function_exists( 'activate_plugin' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		}
+
+		if ( ! in_array( $plugin, self::activatablePlugins(), true ) ) {
+			return MCPHelper::error(
+				'plugin_not_allowed',
+				sprintf( 'Only these plugins can be activated by the AI assistant: %s. Activate other plugins from the Plugins screen.', implode( ', ', self::activatablePlugins() ) )
+			);
 		}
 
 		$plugin_file = WP_PLUGIN_DIR . '/' . $plugin;
