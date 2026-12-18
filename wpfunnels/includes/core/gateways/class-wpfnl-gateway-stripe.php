@@ -44,7 +44,10 @@ class Wpfnl_Stripe_payment_process {
         // and the resulting PM becomes permanently single-use. Disabling the feature on
         // funnel checkout pages forces WC Stripe to use the standard UPE inline flow
         // where our force_save_pm_for_funnel_order hook can run.
-        add_filter( 'wc_stripe_is_checkout_sessions_available', array( $this, 'disable_checkout_sessions_for_funnels' ) );
+        // Stripe pays through a Checkout Session only for Adaptive Pricing, and a
+        // session leaves no reusable payment method for a one-click offer.
+        // (`wc_stripe_is_checkout_sessions_available` never existed as a filter.)
+        add_filter( 'wc_stripe_is_adaptive_pricing_supported', array( $this, 'disable_checkout_sessions_for_funnels' ) );
 
     }
 
@@ -241,6 +244,9 @@ class Wpfnl_Stripe_payment_process {
             return $available;
         }
         $checkout_id = Wpfnl_functions::get_checkout_id_from_post_data();
+        if ( ! $checkout_id && class_exists( '\\WPFunnels\\WooCommerce\\Wpfnl_Block_Checkout' ) ) {
+            $checkout_id = \WPFunnels\WooCommerce\Wpfnl_Block_Checkout::store_api_step_id();
+        }
         $checkout_id = $checkout_id ?: get_the_ID();
         $funnel_id   = Wpfnl_functions::get_funnel_id_from_step( $checkout_id );
         if ( $funnel_id && Wpfnl_functions::is_offer_exists_in_funnel( $funnel_id ) ) {
@@ -1233,8 +1239,16 @@ class Wpfnl_Stripe_payment_process {
 					WC_Stripe_Helper::update_stripe_net( $order, $net );
 				}
 
-				$currency = ! empty( $balance_transaction->currency ) ? strtoupper( $balance_transaction->currency ) : null;
-				WC_Stripe_Helper::update_stripe_currency( $order, $currency );
+				// Stripe moved this to the order helper (an instance method); the static
+				// WC_Stripe_Helper::update_stripe_currency() it replaced no longer exists.
+				$currency = ! empty( $balance_transaction->currency ) ? strtoupper( $balance_transaction->currency ) : '';
+				if ( $currency ) {
+					if ( class_exists( '\WC_Stripe_Order_Helper' ) && method_exists( '\WC_Stripe_Order_Helper', 'update_stripe_currency' ) ) {
+						\WC_Stripe_Order_Helper::get_instance()->update_stripe_currency( $order, $currency );
+					} elseif ( is_callable( array( 'WC_Stripe_Helper', 'update_stripe_currency' ) ) ) {
+						WC_Stripe_Helper::update_stripe_currency( $order, $currency );
+					}
+				}
 
 				if ( is_callable( [ $order, 'save' ] ) ) {
 					$order->save();

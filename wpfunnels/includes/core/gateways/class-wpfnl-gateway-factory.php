@@ -103,7 +103,9 @@ class Payment_Gateways_Factory {
         $gateways = array(
             'stripe'                        => 'Wpfnl_Stripe_payment_process',
             'paypal'                        => 'Wpfnl_Gateway_Paypal',
-            'ppcp-card-button-gateway'      => 'Wpfnl_Gateway_Paypal',
+            // PayPal Payments' card button: a PayPal Payments order, so it takes the same
+            // offer flow as ppcp-gateway (the PayPal Standard class crashed on it).
+            'ppcp-card-button-gateway'      => 'Wpfnl_Gateway_Paypal_WooCommerce',
             'ppcp-gateway'                  => 'Wpfnl_Gateway_Paypal_WooCommerce',
             'cod'                           => 'Wpfnl_Gateway_Cod',
             'mollie_wc_gateway_creditcard'  => 'Wpfnl_Gateway_Mollie',
@@ -248,23 +250,8 @@ class Payment_Gateways_Factory {
             return $available_gateways;
         }
         
-        $is_checkout = Wpfnl_functions::is_funnel_checkout_page();
-        if( $is_checkout['status'] ){
-            $is_funnel_checkout = Wpfnl_functions::check_if_this_is_step_type_by_id( $is_checkout['id'], 'checkout' );
-            if( $is_funnel_checkout ){
-                $offer_settings = Wpfnl_functions::get_offer_settings();
-                if( isset($offer_settings['show_supported_payment_gateway']) && 'on' === $offer_settings['show_supported_payment_gateway'] ){
-                    $supported_gateways     = $this->get_supported_payment_gateways();
-                    foreach( $available_gateways as $key=>$gateway ){
-                        if( !isset( $supported_gateways[$key] ) ){
-                            unset( $available_gateways[$key] );
-                        }
-                    }
-                }
-            }
-        }
-
-        return $available_gateways;
+        // Never leaves the checkout without a gateway; see the helper.
+        return Wpfnl_functions::filter_supported_payment_gateways( $available_gateways, $this->get_supported_payment_gateways() );
     }
 
 }

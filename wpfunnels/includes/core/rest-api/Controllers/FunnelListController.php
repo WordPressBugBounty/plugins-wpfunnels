@@ -893,6 +893,8 @@ class FunnelListController extends Wpfnl_REST_Controller
 				? version_compare(LEARNDASH_VERSION, '4.2.1.1', '>=')
 				: false,
 			'availableGateways'       => Wpfnl_functions::get_enabled_payment_gateways(),
+			// How each enabled gateway handles one-click offers, for the offer step warning.
+			'offerGatewaySupport'     => Wpfnl_functions::get_offer_gateway_support(),
 			'addonsVars'              => array(
 				'addons'          => Wpfnl_functions::get_supported_addons(),
 				'gbf_conditions'  => Wpfnl_functions::get_supported_gbf_offer_condition(),

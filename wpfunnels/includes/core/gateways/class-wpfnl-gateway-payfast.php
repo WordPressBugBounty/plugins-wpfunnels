@@ -159,8 +159,8 @@ class Wpfnl_Gateway_PayFast {
         } else {
 			// Submition of tokenization offer product payment
             $response =  $this->submit_tokenization_payment($token, $offer_product, $order);
-			// Success response check
-            if($response){
+			// Success response check. A WP_Error is an object, so it used to pass `if ( $response )`.
+            if ( true === $response ) {
 				return array(
 								'is_success' => true,
 								'message' => 'Success'
@@ -176,7 +176,11 @@ class Wpfnl_Gateway_PayFast {
                 
                 return $result;
             }
-                        
+
+            return array(
+                'is_success' => false,
+                'message'    => __( 'PayFast did not confirm the offer payment.', 'wpfnl' ),
+            );
         }
 
     }
@@ -195,7 +199,7 @@ class Wpfnl_Gateway_PayFast {
      */
     public function submit_tokenization_payment($token, $offer_product, $order)
     {
-        $price 		= (int)$offer_product['price'];
+        $price 		= (float) $offer_product['price'];
         $product_id = (int)$offer_product['id'];
         $product 	= Wpfnl_functions::is_wc_active() ? wc_get_product( $product_id ) : null;
 		$description = '';
@@ -210,7 +214,7 @@ class Wpfnl_Gateway_PayFast {
 		$merchant_id = $this->get_payfast_settings( 'merchant_id' );
         $args = array(
 			'body' => array(
-				'amount'           => $price * 100, // convert to cents
+				'amount'           => (int) round( $price * 100 ), // In cents; (int) on the price used to drop them.
 				'item_name'        => $offer_product['name'],
 				'item_description' => $description,
 			),
@@ -252,7 +256,7 @@ class Wpfnl_Gateway_PayFast {
 	public function api_request( $command, $token, $api_args, $merchant_id, $method = 'POST' ) {
 		if ( empty( $token ) ) {
 			$this->log( "Error posting API request: No token supplied", true );
-			return new \WP_Error( '404', __( 'Can not submit PayFast request with an empty token', 'woocommerce-gateway-payfast' ), $results );
+			return new \WP_Error( '404', __( 'Can not submit PayFast request with an empty token', 'woocommerce-gateway-payfast' ) );
 		}
 		$settings = get_option( 'woocommerce_payfast_settings', [] );
 		$api_endpoint  = "https://api.payfast.co.za/subscriptions/$token/$command";
@@ -271,15 +275,24 @@ class Wpfnl_Gateway_PayFast {
 		$api_args['method']               = strtoupper( $method );
 
 		$results = wp_remote_request( $api_endpoint, $api_args );
-		
+
+		// Network failure (timeout, DNS): there is no response to read.
+		if ( is_wp_error( $results ) ) {
+			$this->log( 'Error posting API request: ' . $results->get_error_message() );
+			return $results;
+		}
+
 		// Check PayFast server response
-		if ( 200 !== $results['response']['code'] ) {
+		$code = (int) wp_remote_retrieve_response_code( $results );
+		$body = json_decode( wp_remote_retrieve_body( $results ), true );
+		if ( 200 !== $code ) {
 			$this->log( "Error posting API request:\n" . print_r( $results['response'], true ) );
-			return new \WP_Error( $results['response']['code'], json_decode( $results['body'] )->data->response, $results );
+			$message = isset( $body['data']['response'] ) && is_string( $body['data']['response'] ) ? $body['data']['response'] : __( 'PayFast refused the request.', 'wpfnl' );
+			return new \WP_Error( $code, $message, $results );
 		}
 
 		// Check adhoc bank charge response
-		$results_data = json_decode( $results['body'], true )['data'];
+		$results_data = isset( $body['data'] ) && is_array( $body['data'] ) ? $body['data'] : array( 'response' => false, 'message' => __( 'PayFast sent an unreadable response.', 'wpfnl' ) );
 
 		if ( $command == 'adhoc' && (true !== $results_data['response'] && 'true' !== $results_data['response']) ) {
 

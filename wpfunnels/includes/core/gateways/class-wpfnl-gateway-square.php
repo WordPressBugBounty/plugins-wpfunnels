@@ -280,10 +280,17 @@ class Wpfnl_Gateway_Square {
                     'message' => 'Success'
                 );
             } else {
-				$errors = $api_response->getErrors();
+				// One message per Square error; sprintf() used to get the whole list as one argument.
+				$details = array();
+				foreach ( (array) $api_response->getErrors() as $error ) {
+					if ( is_object( $error ) && method_exists( $error, 'getCode' ) ) {
+						$details[] = $error->getCode() . ( method_exists( $error, 'getDetail' ) && $error->getDetail() ? ': ' . $error->getDetail() : '' );
+					}
+				}
                 return array(
 					'is_success' => false,
-					'message' => sprintf( __( 'Square payment transaction failed (%1$s:%2$s)', 'wpfnl-pro' ), $errors )
+					/* translators: %s: Square error codes and details */
+					'message' => sprintf( __( 'Square payment transaction failed (%s)', 'wpfnl' ), $details ? implode( '; ', $details ) : __( 'no details', 'wpfnl' ) )
 				);
             }
                         

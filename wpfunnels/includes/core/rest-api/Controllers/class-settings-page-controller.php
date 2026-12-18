@@ -239,6 +239,8 @@ class SettingsPageController extends Wpfnl_REST_Controller {
 				'options'      => array(
 					'builders'         => Wpfnl_functions::get_supported_builders(),
 					'canvasMode'       => Wpfnl_functions::get_default_funnel_builder_mode(),
+					// Whether the store checkout uses the Checkout block, for the checkout form setting.
+					'storeCheckout'    => class_exists( '\\WPFunnels\\WooCommerce\\Wpfnl_Block_Checkout' ) && \WPFunnels\WooCommerce\Wpfnl_Block_Checkout::store_uses_block() ? 'block' : 'classic',
 					'gtmEvents'        => Wpfnl_functions::get_gtm_events(),
 					'pixelEvents'      => Wpfnl_functions::get_facebook_events(),
 					'analyticsRoles'   => array_values( Wpfnl_functions::get_user_roles() ),

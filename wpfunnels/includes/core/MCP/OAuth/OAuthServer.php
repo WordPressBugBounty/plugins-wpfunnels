@@ -517,11 +517,12 @@ class OAuthServer {
 	/**
 	 * Whether a REST route is the MCP route.
 	 *
-	 * @param string $route Route.
+	 * @param string $route            Route.
+	 * @param bool   $include_combined Also accept the combined ai-core MCP endpoint.
 	 * @return bool
 	 */
-	private static function is_mcp_route( $route ) {
-		return untrailingslashit( '/' . ltrim( (string) $route, '/' ) ) === self::mcp_route() || self::is_combined_route( $route );
+	public static function is_mcp_route( $route, $include_combined = true ) {
+		return untrailingslashit( '/' . ltrim( (string) $route, '/' ) ) === self::mcp_route() || ( $include_combined && self::is_combined_route( $route ) );
 	}
 
 	/**
@@ -540,10 +541,13 @@ class OAuthServer {
 	 * Whether the current HTTP request targets the MCP route.
 	 *
 	 * Runs before the REST server parses the request, so it reads the raw request URI.
+	 * Also used to keep WPFunnels MCP application passwords to the MCP endpoint
+	 * (see \WPFunnels\MCP\McpAppPasswords).
 	 *
+	 * @param bool $include_combined Also accept the combined ai-core MCP endpoint.
 	 * @return bool
 	 */
-	private static function is_mcp_request() {
+	public static function is_mcp_request( $include_combined = true ) {
 		// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 		// WordPress reads rest_route from POST before the URL, so a body value could swap the route.
 		if ( isset( $_POST['rest_route'] ) ) {
@@ -557,7 +561,7 @@ class OAuthServer {
 
 		// Plain permalinks: /?rest_route=/wpfunnels/mcp or /index.php?rest_route=/wpfunnels/mcp.
 		if ( isset( $_GET['rest_route'] ) ) {
-			if ( ! is_string( $_GET['rest_route'] ) || ! self::is_mcp_route( wp_unslash( $_GET['rest_route'] ) ) ) {
+			if ( ! is_string( $_GET['rest_route'] ) || ! self::is_mcp_route( wp_unslash( $_GET['rest_route'] ), $include_combined ) ) {
 				return false;
 			}
 			return in_array( $path, array( $home, $home . '/index.php' ), true );
@@ -568,7 +572,7 @@ class OAuthServer {
 		// PATH_INFO URLs such as /wp-admin/admin-ajax.php/wp-json/wpfunnels/mcp through.
 		$prefix = '/' . trim( rest_get_url_prefix(), '/' );
 		$routes = array( self::mcp_route() );
-		if ( class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) ) {
+		if ( $include_combined && class_exists( '\\GetWPF\\AICore\\Mcp\\Server' ) ) {
 			$routes[] = \GetWPF\AICore\Mcp\Server::route();
 		}
 		foreach ( $routes as $route ) {

@@ -29,6 +29,40 @@
      * practising this, we should strive to set a better example in our own work.
      */
 
+    /** Shown when an offer payment fails and the server gave no reason. */
+    var WPFNL_OFFER_FAILED = "We could not process this offer. You have not been charged for it. Please try again or continue without it.";
+
+    /**
+     * Show an offer payment failure and close the loader.
+     *
+     * @param {string} message Reason, or empty for the generic one.
+     */
+    var wpfunnels_offer_failed = function (message) {
+        $(".wpfunnels-offer-loader p.description").text(message || WPFNL_OFFER_FAILED);
+        $("#wpfnl-alert-accept").addClass("wpfnl-error");
+        setTimeout(function () {
+            $(".wpfunnels-offer-loader").hide();
+        }, 2500);
+    };
+
+    /**
+     * Message of a failed admin-ajax request, if the server sent one.
+     *
+     * @param {Object} xhr jQuery XHR.
+     * @return {string} Message or empty.
+     */
+    var wpfunnels_xhr_message = function (xhr) {
+        if (xhr && xhr.responseJSON) {
+            if (xhr.responseJSON.data && xhr.responseJSON.data.message) {
+                return xhr.responseJSON.data.message;
+            }
+            if (xhr.responseJSON.message) {
+                return xhr.responseJSON.message;
+            }
+        }
+        return "";
+    };
+
     /**
      * process offer order
      *
@@ -53,10 +87,7 @@
                                 wpfunnels_process_offer(data);
                                 return;
                             }
-                            $(".wpfunnels-offer-loader p.description").text(result.error && result.error.message ? result.error.message : "Payment was not confirmed.");
-                            setTimeout(function () {
-                                $(".wpfunnels-offer-loader").hide();
-                            }, 2500);
+                            wpfunnels_offer_failed(result.error && result.error.message ? result.error.message : "Payment was not confirmed.");
                         });
                 } else if (response.status === "success") {
                     $("#wpfnl-alert-accept").addClass("wpfnl-success");
@@ -67,10 +98,7 @@
                         }, 1000);
                     }
                 } else {
-                    $(".wpfunnels-offer-loader p.description").text(response.message);
-                    setTimeout(function () {
-                        $(".wpfunnels-offer-loader").hide();
-                    }, 1500);
+                    wpfunnels_offer_failed(response && response.message);
                 }
             },
             error: function (xhr) {
@@ -78,14 +106,7 @@
                 // visitor does not own) comes back as an HTTP error, so the
                 // success handler never runs. Without this the offer overlay
                 // would spin forever.
-                var message = "Something went wrong. Please refresh the page and try again.";
-                if (xhr && xhr.responseJSON && xhr.responseJSON.data && xhr.responseJSON.data.message) {
-                    message = xhr.responseJSON.data.message;
-                }
-                $(".wpfunnels-offer-loader p.description").text(message);
-                setTimeout(function () {
-                    $(".wpfunnels-offer-loader").hide();
-                }, 1500);
+                wpfunnels_offer_failed(wpfunnels_xhr_message(xhr) || "Something went wrong. Please refresh the page and try again.");
             },
         });
     };
@@ -221,7 +242,7 @@
         if ("mollie_wc_gateway_creditcard" === gateway) {
             ajax_data.action = "wpf_mollie_credit_card_payment_process";
             ajax_data.security = window.WPFunnelsOfferVars.wpfnl_mollie_cc_process_nonce;
-        } else if ("mollie_wc_gateway_creditcard" === gateway) {
+        } else if ("mollie_wc_gateway_ideal" === gateway) {
             ajax_data.action = "wpf_mollie_ideal_payment_process";
             ajax_data.security = window.WPFunnelsOfferVars.wpfnl_mollie_ideal_process_nonce;
         }
@@ -232,9 +253,14 @@
             dataType: "json",
             type: "POST",
             success: function (response) {
-                if ("success" === response.result) {
+                if (response && "success" === response.result) {
                     window.location.href = response.redirect;
+                    return;
                 }
+                wpfunnels_offer_failed(response && (response.message || (response.data && response.data.message)));
+            },
+            error: function (xhr) {
+                wpfunnels_offer_failed(wpfunnels_xhr_message(xhr));
             },
         });
     }
@@ -261,6 +287,9 @@
                     }
                     wpfunnels_process_offer(ajax_data);
                 }
+            },
+            error: function (xhr) {
+                wpfunnels_offer_failed(wpfunnels_xhr_message(xhr));
             },
         });
     }
@@ -505,17 +534,18 @@
                                             }
 
                                             if ("requires_capture" !== resp.paymentIntent.status && "succeeded" !== resp.paymentIntent.status) {
-                                                console.log("Order not complete. Received status: " + resp.paymentIntent.status);
+                                                wpfunnels_offer_failed("Payment was not confirmed.");
                                                 return;
                                             }
 
                                             ajax_data.action = action;
+                                            ajax_data.security = security;
                                             ajax_data.woop_intent_id = resp.paymentIntent.id;
                                             ajax_data.woop_payment_method = resp.paymentIntent.payment_method;
                                             wpfunnels_process_offer(ajax_data);
                                         })
-                                        .catch(function () {
-                                            window.location.reload();
+                                        .catch(function (error) {
+                                            wpfunnels_offer_failed(error && error.message);
                                         });
                                 } else {
                                     ajax_data.action = action;
@@ -524,12 +554,15 @@
                                     wpfunnels_process_offer(ajax_data);
                                 }
                             },
+                            error: function (xhr) {
+                                wpfunnels_offer_failed(wpfunnels_xhr_message(xhr));
+                            },
                         });
                     } else if ("mollie_wc_gateway_creditcard" === window.WPFunnelsOfferVars.payment_gateway) {
                         wpfunnels_process_mollie_payments(ajax_data, window.WPFunnelsOfferVars.payment_gateway);
                     } else if ("mollie_wc_gateway_ideal" === window.WPFunnelsOfferVars.payment_gateway) {
                         wpfunnels_process_mollie_payments(ajax_data, window.WPFunnelsOfferVars.payment_gateway);
-                    } else if ("ppcp-gateway" === window.WPFunnelsOfferVars.payment_gateway) {
+                    } else if ("ppcp-gateway" === window.WPFunnelsOfferVars.payment_gateway || "ppcp-card-button-gateway" === window.WPFunnelsOfferVars.payment_gateway) {
                         ajax_data.security = window.WPFunnelsOfferVars.wpfnl_create_paypal_order_nonce;
                         ajax_data.action = "wpfnl_create_paypal_order";
                         wpfunnels_create_paypal_order(ajax_data);

@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.2
 Requires PHP: 7.4
-Stable tag: 3.13.12
+Stable tag: 3.13.13
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -103,7 +103,7 @@ Every feature in WPFunnels is built to help you grow your revenue and reduce tec
 
 With WPFunnels, you get to plan the whole checkout flow for your buyers on a visual canvas.
 
-You can even plan exclusive funnels for specific products, starting from the landing page to checkout to post-purchase offers.
+You can even plan exclusive funnels for specific products, starting from the landing page to checkout, post-purchase offers, and the thank you page.
 
 * Easily replace your store's default checkout with a proven layout.
 * Get well-designed templates to create funnels in minutes.
@@ -172,10 +172,10 @@ With WPFunnels, you can easily make one-click upsell and downsell offers after c
 
 Once a customer completes their purchase, you present a relevant upsell offer, which buyers can accept with one click (no need to re-enter payment details). It's a proven strategy for increasing average order value without adding friction. *(We used it ourselves and earned 14% additional revenue at a recent launch campaign).*
 
-* Post-purchase one-click upsell offers
+* WooCommerce post-purchase upsell offers, accepted in one click
 * Conditional offers based on what the customer purchased (Pro)
 * Exclusive funnel-only discounts
-* Support for major payment gateways, including Stripe, PayPal, and Mollie
+* One-click upsell support for major payment gateways, including Stripe, PayPal, and Mollie
 * Post-purchase upsell support for any payment gateway, including Razorpay, MBWay, Mercado Pago, and more (Pro)
 
 > Learn More About Using <a href="https://getwpfunnels.com/one-click-upsell/?utm_source=repo-cta&utm_medium=wp-repo&utm_campaign=wpf-one-click-upsell" target="_blank">WooCommerce One Click Upsell Offers</a>
@@ -231,7 +231,7 @@ Learn to create a lead generation funnel for free:
 
 For scalable revenue growth, you require data to ensure you are on track with what is working and what is not.
 
-With WPFunnels, you get detailed funnel analytics for key metrics that matter:
+With WPFunnels, you get detailed funnel analytics, so your sales funnel analysis rests on the metrics that matter:
 
 * Visitors and conversion rate per page
 * Revenue from checkout
@@ -282,7 +282,7 @@ Can't find what you are looking for? <a href="https://getwpfunnels.com/ideas/" t
 
 = Why WPFunnels Over Other WooCommerce Funnel Plugins? =
 
-WPFunnels is intentionally built for WooCommerce, which means every feature, from checkout customization to order bumps to conditional funnels, is designed to work natively with your WooCommerce products, payments, and store settings. There's no awkward workaround or third-party bridge needed.
+WPFunnels is a WordPress funnel plugin built intentionally for WooCommerce, which means every feature, from checkout customization to order bumps to conditional funnels, is designed to work natively with your WooCommerce products, payments, and store settings. There's no awkward workaround or third-party bridge needed.
 
 It's a strong, cost-effective alternative to plugins like CartFlows or FunnelKit, with a focus on the tools you actually need to increase your revenue (primarily through AOV lift), without the bloat or the steep learning curve.
 
@@ -576,6 +576,17 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.13 (2026-12-18) =
+- New: Funnel checkout steps now support WooCommerce Checkout blocks, including discounts and order bumps.
+- New: Added checkout form options: Match Store, Classic Checkout, and Block Checkout.
+- Improved: Added warnings when a payment gateway does not support one-click offers.
+- Fixed: Restricted MCP application passwords to the WPFunnels MCP endpoint.
+- Fixed:  Offer button forms to prevent shortcode injection.
+- Fixed: Upsell and downsell issues with multiple payment gateways.
+- Fixed: Classic checkout layout rendering on refresh.
+- Fixed: Empty payment gateway lists during checkout.
+- Fixed: Disabled caching for funnel checkout step pages.
+
 = 3.13.12 (2026-12-17) =
 - Fixed: Funnel managers can no longer delete, unpublish or read the title of posts that are not funnel steps through funnel AJAX actions. Reported by Amine Alkihal (r0g18).
 - Fixed: Rolling WPFunnels back to an older version is now restricted to users who can update plugins. Reported by Amine Alkihal (r0g18).

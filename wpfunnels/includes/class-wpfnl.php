@@ -315,6 +315,12 @@ class Wpfnl
 		}
 		\WPFunnels\MCP\OAuth\OAuthServer::boot();
 
+		// MCP application passwords only authenticate the MCP endpoint. Booted at plugin
+		// load for the same reason, and whether or not MCP is on: passwords created
+		// earlier must stay limited.
+		require_once __DIR__ . '/core/MCP/McpAppPasswords.php';
+		\WPFunnels\MCP\McpAppPasswords::boot();
+
         $this->set_locale();
         $this->init_hooks();
     }
@@ -484,6 +490,10 @@ class Wpfnl
 			// WPFunnels Store Checkout step (only when a step is configured).
 			require_once WPFNL_DIR . 'includes/core/woocommerce/class-wpfnl-store-checkout-override.php';
 			\WPFunnels\WooCommerce\Wpfnl_Store_Checkout_Override::getInstance();
+
+			// Checkout block on funnel checkout steps, and Store API funnel orders.
+			require_once WPFNL_DIR . 'includes/core/woocommerce/class-wpfnl-block-checkout.php';
+			\WPFunnels\WooCommerce\Wpfnl_Block_Checkout::getInstance();
 		}
 
         $this->export_funnel        = Wpfnl_Export::getInstance()->init_ajax();

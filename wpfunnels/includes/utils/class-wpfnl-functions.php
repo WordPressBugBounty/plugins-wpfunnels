@@ -1071,6 +1071,72 @@ class Wpfnl_functions {
 
 
 	/**
+	 * The funnel checkout step of this request, from the posted form, the
+	 * Store API session, or the step page being rendered; 0 when none.
+	 *
+	 * @return int
+	 * @since 3.13.12
+	 */
+	public static function is_funnel_checkout_page_or_request() {
+		$is_checkout = self::is_funnel_checkout_page();
+		if ( $is_checkout['status'] ) {
+			return absint( $is_checkout['id'] );
+		}
+
+		// The Checkout block: its Store API requests carry no step id.
+		if ( class_exists( '\\WPFunnels\\WooCommerce\\Wpfnl_Block_Checkout' ) ) {
+			$step_id = \WPFunnels\WooCommerce\Wpfnl_Block_Checkout::store_api_step_id();
+			if ( $step_id ) {
+				return $step_id;
+			}
+		}
+
+		// The step page itself, as it renders.
+		if ( ! wp_doing_ajax() && did_action( 'wp' ) ) {
+			$post = get_post();
+			if ( $post && self::check_if_this_is_step_type_by_id( $post->ID, 'checkout' ) ) {
+				return (int) $post->ID;
+			}
+		}
+
+		return 0;
+	}
+
+
+	/**
+	 * Keep only the payment gateways one-click offers support, on funnel checkouts.
+	 *
+	 * Applies the "show supported payment gateways only" offer setting. It never
+	 * leaves a checkout without a way to pay: if none of the store's gateways is
+	 * supported, every gateway is kept.
+	 *
+	 * @param array $available_gateways Available gateways, keyed by id.
+	 * @param array $supported_gateways Supported gateways, keyed by id.
+	 *
+	 * @return array
+	 * @since 3.13.12
+	 */
+	public static function filter_supported_payment_gateways( $available_gateways, $supported_gateways ) {
+		if ( ! is_array( $available_gateways ) || empty( $available_gateways ) ) {
+			return $available_gateways;
+		}
+
+		$offer_settings = self::get_offer_settings();
+		if ( ! isset( $offer_settings['show_supported_payment_gateway'] ) || 'on' !== $offer_settings['show_supported_payment_gateway'] ) {
+			return $available_gateways;
+		}
+
+		if ( ! self::is_funnel_checkout_page_or_request() ) {
+			return $available_gateways;
+		}
+
+		$filtered = array_intersect_key( $available_gateways, (array) $supported_gateways );
+
+		return empty( $filtered ) ? $available_gateways : $filtered;
+	}
+
+
+	/**
 	 * Check if funnel checkout page
 	 *
 	 * @param $funnel_id
@@ -1836,6 +1902,7 @@ class Wpfnl_functions {
 				'skip_cart_for'        => 'whole',
 				'uninstall_cleanup'    => 'off',
 				'funnel_builder_mode'  => self::DEFAULT_FUNNEL_BUILDER_MODE,
+				'checkout_form'        => 'auto',
 			)
 		);
 		$saved_settings   = self::get_admin_settings( '_wpfunnels_general_settings', $default_settings );
@@ -7529,6 +7596,75 @@ class Wpfnl_functions {
 		return false;
 	}
 
+
+
+	/**
+	 * How each enabled payment gateway handles one-click upsell and downsell offers.
+	 *
+	 * - one-click:   the offer is charged to the saved payment method, no buyer action;
+	 * - redirect:    the buyer approves the offer payment again (PayPal, Mollie);
+	 * - offline:     the offer is added unpaid, to be paid with the order (COD, bank, cheque);
+	 * - unsupported: offers cannot be charged; the buyer skips to the next step.
+	 *
+	 * @return array `{ id: { title, support } }`.
+	 * @since 3.13.12
+	 */
+	public static function get_offer_gateway_support() {
+		if ( ! self::is_wc_active() || ! WC()->payment_gateways ) {
+			return array();
+		}
+
+		$modes = array(
+			'stripe'                        => 'one-click',
+			'woocommerce_payments'          => 'one-click',
+			'authorize_net_cim_credit_card' => 'one-click',
+			'square_credit_card'            => 'one-click',
+			'payfast'                       => 'one-click',
+			'officeguy'                     => 'one-click',
+			'paypal'                        => 'redirect',
+			'ppcp-gateway'                  => 'redirect',
+			'ppcp-card-button-gateway'      => 'redirect',
+			'mollie_wc_gateway_creditcard'  => 'redirect',
+			'mollie_wc_gateway_ideal'       => 'redirect',
+			'cod'                           => 'offline',
+			'bacs'                          => 'offline',
+			'cheque'                        => 'offline',
+		);
+
+		// PayPal Standard charges without the buyer only with reference transactions on.
+		$general = self::get_general_settings();
+		if ( isset( $general['paypal_reference'] ) && 'on' === $general['paypal_reference'] ) {
+			$modes['paypal'] = 'one-click';
+		}
+
+		$supported = array();
+		if ( class_exists( '\\WPFunnels\\Gateway\\Payment_Gateways_Factory' ) ) {
+			$supported = (array) \WPFunnels\Gateway\Payment_Gateways_Factory::getInstance()->get_supported_payment_gateways();
+		}
+
+		$support = array();
+		foreach ( WC()->payment_gateways->payment_gateways() as $id => $gateway ) {
+			if ( ! is_object( $gateway ) || 'yes' !== $gateway->enabled ) {
+				continue;
+			}
+
+			$mode = isset( $supported[ $id ] ) ? ( isset( $modes[ $id ] ) ? $modes[ $id ] : 'one-click' ) : 'unsupported';
+
+			$support[ $id ] = array(
+				'title'   => wp_strip_all_tags( (string) $gateway->get_title() ),
+				'support' => $mode,
+			);
+		}
+
+		/**
+		 * Filter how each enabled gateway handles one-click offers.
+		 *
+		 * @param array $support `{ id: { title, support } }`; support is one-click, redirect, offline or unsupported.
+		 *
+		 * @since 3.13.12
+		 */
+		return apply_filters( 'wpfunnels/offer_gateway_support', $support );
+	}
 
 
 	/**

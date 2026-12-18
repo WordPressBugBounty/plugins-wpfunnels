@@ -92,7 +92,7 @@ class Wpfnl_Gateway_OfficeGuy {
         $Request['Customer'] = array();
         $Request['Customer']['ID'] = $order->get_meta("OfficeGuyCustomerID");
         $Request['Customer']['Name'] = $this->getCustomerFullName($order);
-        $Request['Customer']['EmailAddress'] = $order->data['billing']['email'];
+        $Request['Customer']['EmailAddress'] = $order->get_billing_email();
 
         $Request['AuthoriseOnly'] = $Gateway->settings['testing'] != 'no' ? 'true' : 'false';
         $Request['DraftDocument'] = $Gateway->settings['draftdocument'] != 'no' ? 'true' : 'false';
@@ -116,6 +116,6 @@ class Wpfnl_Gateway_OfficeGuy {
      */
     private function getCustomerFullName($order)
     {
-        return $order->data['billing']['first_name'] . ' ' . $order->data['billing']['last_name'];
+        return trim( $order->get_billing_first_name() . ' ' . $order->get_billing_last_name() );
     }
 }

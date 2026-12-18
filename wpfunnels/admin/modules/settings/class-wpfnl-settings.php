@@ -116,6 +116,7 @@ class Module extends Wpfnl_Admin_Module
             'enable_skip_cart'          => isset($payload['enable_skip_cart']) ? $payload['enable_skip_cart'] : 'no',
             'skip_cart_for'             => isset($payload['skip_cart_for']) ? $payload['skip_cart_for'] : 'whole',
             'funnel_builder_mode'       => isset($payload['funnel_builder_mode']) ? sanitize_text_field($payload['funnel_builder_mode']) : Wpfnl_functions::get_default_funnel_builder_mode(),
+            'checkout_form'             => isset( $payload['checkout_form'] ) && in_array( $payload['checkout_form'], array( 'auto', 'classic', 'block' ), true ) ? $payload['checkout_form'] : 'auto',
         ];
 
         if ( isset( $payload['funnel_builder_mode'] ) ) {

@@ -51,7 +51,7 @@ class McpSettingsController extends Wpfnl_REST_Controller {
 	 *
 	 * @var string
 	 */
-	const APP_PASSWORD_PREFIX = 'WPFunnels · ';
+	const APP_PASSWORD_PREFIX = \WPFunnels\MCP\McpAppPasswords::NAME_PREFIX;
 
 	/**
 	 * Check permissions for MCP settings endpoints. Same gate as AiChatController
@@ -291,10 +291,9 @@ class McpSettingsController extends Wpfnl_REST_Controller {
 			$label = __( 'MCP Client', 'wpfnl' );
 		}
 
-		$created = WP_Application_Passwords::create_new_application_password(
-			$user_id,
-			[ 'name' => self::APP_PASSWORD_PREFIX . $label ]
-		);
+		// Limited to the WPFunnels MCP endpoint: see \WPFunnels\MCP\McpAppPasswords. A plain
+		// application password would work on every REST API with the user's capabilities.
+		$created = \WPFunnels\MCP\McpAppPasswords::create( $user_id, $label );
 
 		if ( is_wp_error( $created ) ) {
 			return $created;

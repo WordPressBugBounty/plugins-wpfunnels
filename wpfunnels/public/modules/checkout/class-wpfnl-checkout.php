@@ -602,11 +602,51 @@ class Module extends Wpfnl_Frontend_Module
 			return;
 		}
 
-		// Load order once for all meta operations.
 		$order = wc_get_order( $order_id );
 		if ( ! $order || is_wp_error( $order ) ) {
 			return;
 		}
+
+		$unique_identifier = isset( $_POST['_wpfunnels_order_unique_identifier'] ) ? wc_clean( sanitize_text_field( wp_unslash( $_POST['_wpfunnels_order_unique_identifier'] ) ) ) : '';
+
+		// Order bumps the shopper ticked, as the form posts them.
+		$bump_products = array();
+		$bump_settings = get_post_meta( $checkout_id, 'order-bump-settings', true );
+		if ( is_array( $bump_settings ) ) {
+			foreach ( array_keys( $bump_settings ) as $key ) {
+				if ( isset( $_POST[ '_wpfunnels_order_bump_product_' . $key ] ) ) {
+					$bump_products[] = wc_clean( sanitize_text_field( wp_unslash( $_POST[ '_wpfunnels_order_bump_product_' . $key ] ) ) );
+				}
+			}
+		}
+
+		self::link_order_to_funnel( $order, $checkout_id, $funnel_id, $unique_identifier, $bump_products );
+	}
+
+
+	/**
+	 * Link an order to the funnel checkout step it was placed on.
+	 *
+	 * Saves the funnel meta, marks order bump lines, applies the step discount,
+	 * remembers the order in the session and fires `wpfunnels/funnel_order_placed`.
+	 * Shared by the classic checkout form and Store API (Checkout block, express
+	 * payment) orders; the caller has already checked the step is this session's.
+	 *
+	 * @param \WC_Order $order             Order.
+	 * @param int|string $checkout_id       Checkout step ID.
+	 * @param int|string $funnel_id         Funnel ID.
+	 * @param string     $unique_identifier Order unique identifier, if the form sent one.
+	 * @param array      $bump_products     Product or variation IDs of the order bumps taken.
+	 *
+	 * @return void
+	 * @since 3.13.12
+	 */
+	public static function link_order_to_funnel( $order, $checkout_id, $funnel_id, $unique_identifier = '', $bump_products = array() ) {
+		if ( ! $order instanceof \WC_Order ) {
+			return;
+		}
+
+		$order_id = $order->get_id();
 
 		$order->update_meta_data( '_wpfunnels_checkout_id', wc_clean( $checkout_id ) );
 
@@ -615,73 +655,70 @@ class Module extends Wpfnl_Frontend_Module
 			$order->update_meta_data( '_wpfunnels_order', 'yes' );
 		}
 
-		if ( isset( $_POST['_wpfunnels_order_unique_identifier'] ) ) {
-			$order->update_meta_data( '_wpfunnels_order_unique_identifier', wc_clean( sanitize_text_field( wp_unslash( $_POST['_wpfunnels_order_unique_identifier'] ) ) ) );
+		if ( '' !== (string) $unique_identifier ) {
+			$order->update_meta_data( '_wpfunnels_order_unique_identifier', $unique_identifier );
 		}
 
-		// Process order bump products using the already-loaded order object.
-		$order_bump_products = get_post_meta( $checkout_id, 'order-bump-settings', true );
-		if ( is_array( $order_bump_products ) ) {
-			$ob_products = [];
-			foreach ( $order_bump_products as $key => $orderBumpProduct ) {
-				if ( ! isset( $_POST[ '_wpfunnels_order_bump_product_' . $key ] ) ) {
-					continue;
-				}
-				$ob_product_id = wc_clean( sanitize_text_field( wp_unslash( $_POST[ '_wpfunnels_order_bump_product_' . $key ] ) ) );
-				$order->update_meta_data( '_wpfunnels_order_bump_product', $ob_product_id );
-				foreach ( $order->get_items() as $order_item_id => $order_item ) {
-					$product_id = ! empty( $order_item['variation_id'] ) ? $order_item['variation_id'] : $order_item['product_id'];
-					if ( $ob_product_id == $product_id ) {
-						$ob_products[] = $ob_product_id;
-						wc_add_order_item_meta( $order_item_id, '_wpfunnels_order_bump', 'yes' );
-					}
+		$ob_products = array();
+		foreach ( (array) $bump_products as $ob_product_id ) {
+			$order->update_meta_data( '_wpfunnels_order_bump_product', $ob_product_id );
+			foreach ( $order->get_items() as $order_item ) {
+				$product_id = $order_item->get_variation_id() ? $order_item->get_variation_id() : $order_item->get_product_id();
+				if ( (int) $ob_product_id === (int) $product_id ) {
+					$ob_products[] = $ob_product_id;
+					$order_item->update_meta_data( '_wpfunnels_order_bump', 'yes' );
+					$order_item->save();
 				}
 			}
-			if ( ! empty( $ob_products ) ) {
-				$order->update_meta_data( '_wpfunnels_order_bump_products', $ob_products );
-			}
+		}
+		if ( ! empty( $ob_products ) ) {
+			$order->update_meta_data( '_wpfunnels_order_bump_products', array_values( array_unique( $ob_products ) ) );
 		}
 
 		// Single save for all meta accumulated above.
 		$order->save();
 
-		if ( $funnel_id ) {
-			$helper            = CheckoutHelper::getInstance();
-			$discount_instance = new WpfnlDiscount();
-			$is_time_bound     = $discount_instance->maybe_time_bound_discount( $checkout_id );
-
-			if ( ! $is_time_bound || $discount_instance->maybe_validate_discount_time( $checkout_id ) ) {
-				$discount      = $discount_instance->get_discount_settings( $checkout_id );
-				$main_products = $helper->get_main_products( $checkout_id, $funnel_id );
-
-				$variable_product_check  = $helper->variable_product_check( $order->get_items(), $main_products, false );
-				$main_products           = isset( $variable_product_check['main_products'] ) ? $variable_product_check['main_products'] : $main_products;
-				$is_main_product_in_cart = isset( $variable_product_check['is_main_product_in_cart'] ) ? $variable_product_check['is_main_product_in_cart'] : false;
-				$is_regular              = isset( $discount['discountOptions'], $discount['discountapplyto'] )
-					&& 'original' !== $discount['discountOptions']
-					&& 'sale' !== $discount['discountapplyto'];
-
-				$total = $helper->get_step_products_subtotal( $checkout_id, $funnel_id, $is_regular );
-				$helper->apply_discount_and_update_total( $order, $total, $discount, $is_main_product_in_cart );
-			}
-
-			$user_id                          = $order->get_user_id();
-			$orders[ $checkout_id ]           = $order_id;
-			WC()->session->set( 'wpfnl_orders_' . $user_id . '_' . $funnel_id, $orders );
-
-			Wpfnl_functions::mark_order_owned_by_session( $order_id );
-
-			/**
-			 * Fires after a funnel order is placed.
-			 *
-			 * @since 1.0.0
-			 *
-			 * @param int    $order_id    The ID of the order.
-			 * @param string $funnel_id   The ID of the funnel.
-			 * @param string $checkout_id The checkout step ID associated with the order.
-			 */
-			do_action( 'wpfunnels/funnel_order_placed', $order_id, $funnel_id, $checkout_id );
+		if ( ! $funnel_id ) {
+			return;
 		}
+
+		$helper            = CheckoutHelper::getInstance();
+		$discount_instance = new WpfnlDiscount();
+		$is_time_bound     = $discount_instance->maybe_time_bound_discount( $checkout_id );
+
+		if ( ! $is_time_bound || $discount_instance->maybe_validate_discount_time( $checkout_id ) ) {
+			$discount      = $discount_instance->get_discount_settings( $checkout_id );
+			$main_products = $helper->get_main_products( $checkout_id, $funnel_id );
+
+			$variable_product_check  = $helper->variable_product_check( $order->get_items(), $main_products, false );
+			$main_products           = isset( $variable_product_check['main_products'] ) ? $variable_product_check['main_products'] : $main_products;
+			$is_main_product_in_cart = isset( $variable_product_check['is_main_product_in_cart'] ) ? $variable_product_check['is_main_product_in_cart'] : false;
+			$is_regular              = isset( $discount['discountOptions'], $discount['discountapplyto'] )
+				&& 'original' !== $discount['discountOptions']
+				&& 'sale' !== $discount['discountapplyto'];
+
+			$total = $helper->get_step_products_subtotal( $checkout_id, $funnel_id, $is_regular );
+			$helper->apply_discount_and_update_total( $order, $total, $discount, $is_main_product_in_cart );
+		}
+
+		if ( function_exists( 'WC' ) && WC()->session ) {
+			$user_id                = $order->get_user_id();
+			$orders                 = array( $checkout_id => $order_id );
+			WC()->session->set( 'wpfnl_orders_' . $user_id . '_' . $funnel_id, $orders );
+		}
+
+		Wpfnl_functions::mark_order_owned_by_session( $order_id );
+
+		/**
+		 * Fires after a funnel order is placed.
+		 *
+		 * @since 1.0.0
+		 *
+		 * @param int    $order_id    The ID of the order.
+		 * @param string $funnel_id   The ID of the funnel.
+		 * @param string $checkout_id The checkout step ID associated with the order.
+		 */
+		do_action( 'wpfunnels/funnel_order_placed', $order_id, $funnel_id, $checkout_id );
 	}
 
 
@@ -721,6 +758,17 @@ class Module extends Wpfnl_Frontend_Module
 		// for the step discount only when it matches.
 		if ( Wpfnl_functions::check_if_this_is_step_type_by_id( $checkout_id, 'checkout' ) && Wpfnl_functions::check_if_this_is_step_type( 'checkout' ) ) {
 			Wpfnl_functions::remember_checkout_step( $checkout_id );
+
+			// A checkout step is per shopper, like WooCommerce's checkout page, but page
+			// caches only know that page. Served from a cache, this code never runs, the
+			// session never learns the step, and the order is not linked to the funnel
+			// (no offers, no funnel thank-you page, no step discount).
+			if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+				define( 'DONOTCACHEPAGE', true );
+			}
+			if ( ! headers_sent() ) {
+				nocache_headers();
+			}
 		}
 
         // Returns if the post id is not funnel checkout type.
@@ -1378,7 +1426,9 @@ class Module extends Wpfnl_Frontend_Module
 
 	public function custom_price_to_cart_item($cart)
 	{
-		if ( wp_doing_ajax() && !WC()->session->__isset('reload_checkout')) {
+		// Classic checkout refreshes through admin-ajax; the Checkout block through the Store API.
+		$is_cart_refresh = wp_doing_ajax() || \WPFunnels\WooCommerce\Wpfnl_Block_Checkout::is_store_api_request();
+		if ( $is_cart_refresh && WC()->session && ! WC()->session->__isset( 'reload_checkout' ) ) {
 			foreach ($cart->cart_contents as $key => $value) {
 				// No stored base price ('' when the product's price only exists through a filter,
 				// e.g. a currency or price plugin): keep the product's own price. floatval( '' )
@@ -3463,6 +3513,12 @@ class Module extends Wpfnl_Frontend_Module
 
 		if( !$step_id ){
 			$step_id = isset($_POST['_wpfunnels_checkout_id']) ? $_POST['_wpfunnels_checkout_id'] : '';
+		}
+
+		// The Checkout block posts no step id: its Store API requests, and the
+		// cart it is drawn with, belong to the step this session loaded.
+		if ( ! $step_id ) {
+			$step_id = \WPFunnels\WooCommerce\Wpfnl_Block_Checkout::cart_step_id();
 		}
 
 		if( !$step_id ) {

@@ -538,16 +538,27 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
         $step_id                    = $post->ID;
         $funnel_id                  = get_post_meta( $step_id, '_funnel_id', true );
         $offer_type         = get_post_meta( $step_id, '_step_type', true );
-        $order_id = ( isset( $_GET['wpfnl-order'] ) ) ? intval( $_GET['wpfnl-order'] ) : 0;
-        $order_key = ( isset( $_GET['wpfnl-key'] ) ) ? sanitize_text_field( wp_unslash( $_GET['wpfnl-key'] ) ) : '';
+        $order_id     = ( isset( $_GET['wpfnl-order'] ) ) ? absint( $_GET['wpfnl-order'] ) : 0; // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $parent_order = $order_id ? wc_get_order( $order_id ) : false;
+        $order_key    = '';
 
-        // The order id and key come from the URL. Keep them only when the key
-        // belongs to that order, so arbitrary request text never reaches the page.
-        if ( $order_id && ! Wpfnl_functions::is_valid_order_owner( wc_get_order( $order_id ), $order_key ) ) {
-            $order_id  = 0;
-            $order_key = '';
+        // The order id and key come from the URL. The requested key is kept only
+        // when it is this order's real key, so text such as `x">[shortcode]` is
+        // dropped right here and never reaches the page.
+        if ( $parent_order && isset( $_GET['wpfnl-key'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            $requested_key = sanitize_text_field( wp_unslash( $_GET['wpfnl-key'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            if ( '' !== $requested_key && $parent_order->key_is_valid( $requested_key ) ) {
+                $order_key = $requested_key;
+            }
         }
-        if ( ! $order_id ) {
+
+        // Ownership may also be proven by the session or the customer id, without
+        // the key. Either way the form prints the order's own key from the
+        // database, never the request value.
+        if ( $parent_order && Wpfnl_functions::is_valid_order_owner( $parent_order, $order_key ) ) {
+            $order_key = $parent_order->get_order_key();
+        } else {
+            $order_id  = 0;
             $order_key = '';
         }
 
@@ -708,6 +719,10 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
                 $order     = false;
                 $order_id  = 0;
                 $order_key = '';
+            } else {
+                // Use the order's own key, never the request value: ownership may
+                // have been proven by the session or customer id with any key.
+                $order_key = $order->get_order_key();
             }
 
             $payment_method             = '';
@@ -1444,9 +1459,27 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
                     'message'  => __( 'Offer product is added successfully', 'wpfnl-pro' ),
                 );
             } else {
+                // The payment went through but the offer was not recorded. The buyer has paid,
+                // so they still move on; the store owner is told, to add the item or refund it.
+                if ( $order instanceof \WC_Order ) {
+                    $order->add_order_note(
+                        sprintf(
+                            /* translators: 1: offer type, 2: step ID */
+                            __( 'WPFunnels: the %1$s offer (step %2$d) was paid for, but its product could not be added to an order. Add it to the order manually or refund the offer payment.', 'wpfnl' ),
+                            get_post_meta( $step_id, '_step_type', true ),
+                            $step_id
+                        )
+                    );
+                }
+                if ( function_exists( 'wc_get_logger' ) ) {
+                    wc_get_logger()->error(
+                        sprintf( 'Offer charged but not recorded: order %d, step %d.', $order_id, $step_id ),
+                        array( 'source' => 'wpfunnels-offer' )
+                    );
+                }
                 $result = array(
                     'status'   => 'success',
-                    'message'  => __( 'Offer product is not added', 'wpfnl-pro' ),
+                    'message'  => __( 'Your payment was received. We are adding the item to your order.', 'wpfnl' ),
                 );
             }
         } else{
@@ -1458,7 +1491,7 @@ class Wpfnl_Offer extends Wpfnl_Frontend_Module
             }else{
                 $result = array(
                     'status'   => 'failed',
-                    'message'  => $is_charge_success['message'],
+                    'message'  => ! empty( $is_charge_success['message'] ) ? $is_charge_success['message'] : __( 'We could not process this offer. You have not been charged for it.', 'wpfnl' ),
                 );
             }
 
