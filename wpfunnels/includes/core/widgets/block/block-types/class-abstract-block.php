@@ -515,6 +515,11 @@ abstract class AbstractBlock {
     /**
      * Converts block attributes to HTML data attributes.
      *
+     * Attribute keys come from the saved block comment JSON, which a low-privileged
+     * author can control, and esc_attr() does not remove spaces or '='. A key such as
+     * 'x autofocus onfocus=alert(1) y' would therefore inject extra HTML attributes.
+     * Keys that are not a plain data-attribute name are skipped.
+     *
      * @param array $attributes Key value pairs of attributes.
      * 
      * @return string Rendered HTML attributes.
@@ -529,7 +534,13 @@ abstract class AbstractBlock {
             if ( ! is_scalar( $value ) ) {
                 $value = wp_json_encode( $value );
             }
-            $data[] = 'data-' . esc_attr( strtolower( preg_replace( '/(?<!\ )[A-Z]/', '-$0', $key ) ) ) . '="' . esc_attr( $value ) . '"';
+            $name = strtolower( preg_replace( '/(?<!\ )[A-Z]/', '-$0', (string) $key ) );
+
+            if ( ! preg_match( '/^[a-z0-9_-]+$/D', $name ) ) {
+                continue;
+            }
+
+            $data[] = 'data-' . esc_attr( $name ) . '="' . esc_attr( $value ) . '"';
         }
 
         return implode( ' ', $data );

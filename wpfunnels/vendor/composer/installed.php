@@ -1,9 +1,9 @@
 <?php return array(
     'root' => array(
         'name' => 'wpfunnels/wpfunnels',
-        'pretty_version' => 'dev-develop',
-        'version' => 'dev-develop',
-        'reference' => '072d271eca0464047ae5707887265cf0cb629ed6',
+        'pretty_version' => 'dev-master',
+        'version' => 'dev-master',
+        'reference' => 'b95af99b1b837ba8fcf409c57578279adff6abd2',
         'type' => 'project',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
@@ -250,9 +250,9 @@
             'dev_requirement' => false,
         ),
         'wpfunnels/wpfunnels' => array(
-            'pretty_version' => 'dev-develop',
-            'version' => 'dev-develop',
-            'reference' => '072d271eca0464047ae5707887265cf0cb629ed6',
+            'pretty_version' => 'dev-master',
+            'version' => 'dev-master',
+            'reference' => 'b95af99b1b837ba8fcf409c57578279adff6abd2',
             'type' => 'project',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),

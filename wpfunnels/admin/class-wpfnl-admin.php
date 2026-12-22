@@ -1376,6 +1376,14 @@ class Wpfnl_Admin
 				 */
 				'onboardingHint'         => get_transient(\WPFunnels\Rest\Controllers\DashboardController::ONBOARDING_VISIBILITY_KEY),
 				/*
+				 * Whether a funnel exists yet, so the dashboard can open on its
+				 * empty state (one "create your first funnel" button) without
+				 * waiting for a request. Cached; see Activation_State.
+				 */
+				'hasFunnel'              => \WPFunnels\Activation\Activation_State::has_funnel(),
+				// The checkout and first-order milestones need WooCommerce.
+				'hasWooCommerce'         => class_exists('WooCommerce'),
+				/*
 				 * Header action group data. It has to ride on this handle, not on
 				 * the AI-drawer handle the Vue group used: WordPress prints a
 				 * script's localized data immediately before that script's own

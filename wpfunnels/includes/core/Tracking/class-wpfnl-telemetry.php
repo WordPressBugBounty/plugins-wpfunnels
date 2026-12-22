@@ -165,8 +165,15 @@ class Telemetry {
         // Admin feature usage → retention/feature_used, at most once a week per feature.
         $this->register_admin_feature_events();
 
-        // Funnel lifecycle → PostHog (once per site).
-        add_action( 'wpfunnels_after_funnel_created', [ $this, 'handle_funnel_created' ], 10, 2 );
+        // Funnel lifecycle → PostHog (once per site). Every way a funnel can be
+        // made inserts a funnel post, so that is what is caught; the hooks below
+        // only say which way it was, and the event goes out at shutdown, once
+        // the funnel's type meta has been written.
+        add_action( 'wp_insert_post',                   [ $this, 'note_funnel_inserted' ], 10, 3 );
+        add_action( 'wpfunnels_after_funnel_created',   [ $this, 'handle_funnel_created' ], 10, 2 );
+        add_action( 'wpfunnels_template_imported',      [ $this, 'note_template_imported' ], 5, 3 );
+        add_action( 'wpfunnels/ai/funnel_created',      [ $this, 'note_ai_funnel_created' ], 5, 1 );
+        add_action( 'wpfunnels/setup_wizard/draft_created', [ $this, 'note_wizard_draft_created' ], 5, 2 );
         add_action( 'transition_post_status',          [ $this, 'handle_funnel_published' ], 10, 3 );
 
         // Onboarding step events dispatched from the REST track-step endpoint.
@@ -708,24 +715,364 @@ class Telemetry {
     // -------------------------------------------------------------------------
 
     /**
-     * Track funnel creation in PostHog.
+     * Funnels inserted during this request, funnel ID => how it was made.
      *
-     * Hooked on wpfunnels_after_funnel_created (same hook used by EventTracker
-     * for the legacy first_strike event).
+     * @var array<int,string>
+     */
+    private $pending_funnels = [];
+
+    /**
+     * Option holding the last nudge a user clicked: nudge, time.
+     *
+     * @var string
+     */
+    const LAST_NUDGE_OPTION = 'wpfnl_last_nudge';
+
+    /**
+     * Nudge attribution window: a funnel created later than this after the
+     * click is not credited to it.
+     *
+     * @var int
+     */
+    const NUDGE_ATTRIBUTION_WINDOW = 30 * DAY_IN_SECONDS;
+
+    /**
+     * Remember a newly inserted funnel post, to report at shutdown.
+     *
+     * @param int      $post_id Post ID.
+     * @param \WP_Post $post    Post.
+     * @param bool     $update  Whether this updated an existing post.
+     */
+    public function note_funnel_inserted( $post_id, $post, $update ): void {
+        if ( $update || ! $post instanceof \WP_Post || WPFNL_FUNNELS_POST_TYPE !== $post->post_type ) {
+            return;
+        }
+        if ( in_array( $post->post_status, [ 'auto-draft', 'trash', 'inherit' ], true ) ) {
+            return;
+        }
+        // Nothing to send once the one-time event has gone out.
+        if ( false !== get_option( 'wpfunnels_telemetry_once_funnel_created', false ) ) {
+            return;
+        }
+
+        if ( empty( $this->pending_funnels ) ) {
+            add_action( 'shutdown', [ $this, 'flush_funnel_created' ] );
+        }
+        $this->pending_funnels[ (int) $post_id ] = $this->detect_request_source();
+    }
+
+    /**
+     * Mark a funnel as created from scratch or a layout in the Create Funnel
+     * modal.
      *
      * @param int|string $funnel_id   Funnel ID.
-     * @param string     $funnel_type Funnel type identifier.
+     * @param string     $funnel_type Funnel type identifier (unused: read at shutdown).
      */
-    public function handle_funnel_created( $funnel_id, $funnel_type ): void {
+    public function handle_funnel_created( $funnel_id, $funnel_type = '' ): void {
+        $this->set_pending_source( $funnel_id, 'scratch' );
+    }
+
+    /**
+     * Mark a funnel as imported from the template library.
+     *
+     * @param int|string $funnel_id   Funnel ID.
+     * @param int        $template_id Template ID.
+     * @param string     $source      Template source, e.g. remote.
+     */
+    public function note_template_imported( $funnel_id, $template_id = 0, $source = '' ): void {
+        $this->set_pending_source( $funnel_id, 'template' );
+    }
+
+    /**
+     * Mark a funnel as built by the AI assistant.
+     *
+     * @param int|string $funnel_id Funnel ID.
+     */
+    public function note_ai_funnel_created( $funnel_id ): void {
+        $this->set_pending_source( $funnel_id, 'ai' );
+    }
+
+    /**
+     * Mark a funnel as the setup wizard's draft Store Checkout.
+     *
+     * @param int|string $funnel_id Funnel ID.
+     * @param string     $source    scratch, skip or exit.
+     */
+    public function note_wizard_draft_created( $funnel_id, $source = '' ): void {
+        $this->set_pending_source( $funnel_id, 'wizard_' . sanitize_key( (string) $source ) );
+    }
+
+    /**
+     * Template step events most one admin can send in an hour. The wizard
+     * sends a handful per visit; this only stops a broken client flooding.
+     */
+    const TEMPLATE_EVENT_HOURLY_CAP = 40;
+
+    /**
+     * Send a setup wizard template step event.
+     *
+     * - `onboarding/template_viewed`: the grid shown (with how long it took)
+     *   or one template's preview opened.
+     * - `onboarding/template_selected`: the choice the step was left with.
+     * - `onboarding/template_load_failed`: templates, a picture or an import
+     *   that did not work, and why.
+     *
+     * Only the allow-listed properties below are sent. The REST route has
+     * already sanitized and enum-checked each.
+     *
+     * @param array $data Event data from SetupWizardController::track_template().
+     */
+    public function track_template_event( array $data ): void {
+        if ( ! $this->client || ! $this->has_consent() ) {
+            return;
+        }
+
+        $names = [
+            'viewed'      => 'onboarding/template_viewed',
+            'selected'    => 'onboarding/template_selected',
+            'load_failed' => 'onboarding/template_load_failed',
+        ];
+        $event = sanitize_key( $data['event'] ?? '' );
+        if ( ! isset( $names[ $event ] ) ) {
+            return;
+        }
+
+        $user_id   = get_current_user_id();
+        $cap_key   = 'wpfnl_tpl_events_' . $user_id;
+        $sent      = (int) get_transient( $cap_key );
+        if ( $sent >= self::TEMPLATE_EVENT_HOURLY_CAP ) {
+            return;
+        }
+        set_transient( $cap_key, $sent + 1, HOUR_IN_SECONDS );
+
+        $properties = [
+            'builder'     => sanitize_key( $data['builder'] ?? '' ),
+            '__timestamp' => $this->current_timestamp(),
+        ];
+
+        switch ( $event ) {
+            case 'viewed':
+                $properties['context'] = sanitize_key( $data['context'] ?? 'grid' );
+                if ( 'preview' === $properties['context'] ) {
+                    $properties['template_id']    = absint( $data['template_id'] ?? 0 );
+                    $properties['is_recommended'] = ! empty( $data['is_recommended'] );
+                } else {
+                    $properties['template_count'] = min( 100, absint( $data['template_count'] ?? 0 ) );
+                    // Capped so one stalled tab cannot skew the average.
+                    $properties['load_ms'] = min( 120000, absint( $data['load_ms'] ?? 0 ) );
+                }
+                break;
+
+            case 'selected':
+                $properties['choice']         = sanitize_key( $data['choice'] ?? 'template' );
+                $properties['template_id']    = 'template' === $properties['choice'] ? absint( $data['template_id'] ?? 0 ) : 0;
+                $properties['position']       = min( 20, absint( $data['position'] ?? 0 ) );
+                $properties['is_recommended'] = ! empty( $data['is_recommended'] );
+                $properties['from_preview']   = ! empty( $data['from_preview'] );
+                break;
+
+            case 'load_failed':
+                $properties['reason']      = sanitize_key( $data['reason'] ?? 'unreachable' );
+                $properties['template_id'] = absint( $data['template_id'] ?? 0 );
+                $properties['load_ms']     = min( 120000, absint( $data['load_ms'] ?? 0 ) );
+                break;
+        }
+
+        try {
+            $this->client->track( $names[ $event ], $properties );
+        } catch ( \Exception $e ) {
+            // Failure-safe.
+        }
+    }
+
+    /**
+     * Set how a pending funnel was made.
+     *
+     * @param int|string $funnel_id Funnel ID.
+     * @param string     $source    Source.
+     */
+    private function set_pending_source( $funnel_id, string $source ): void {
+        $funnel_id = absint( $funnel_id );
+        if ( isset( $this->pending_funnels[ $funnel_id ] ) ) {
+            $this->pending_funnels[ $funnel_id ] = $source;
+        }
+    }
+
+    /**
+     * Best guess at how a funnel was made, from the request itself. The
+     * specific hooks above overwrite it when they fire.
+     *
+     * @return string
+     */
+    private function detect_request_source(): string {
+        $route  = isset( $GLOBALS['wp']->query_vars['rest_route'] ) ? (string) $GLOBALS['wp']->query_vars['rest_route'] : '';
+        // phpcs:ignore WordPress.Security.NonceVerification -- only read to label an analytics event.
+        $action = isset( $_REQUEST['action'] ) ? sanitize_key( wp_unslash( $_REQUEST['action'] ) ) : '';
+
+        if ( false !== strpos( $route, '/duplicate' ) || false !== strpos( $action, 'clone-funnel' ) ) {
+            return 'duplicate';
+        }
+        if ( false !== strpos( $route, '/mcp' ) ) {
+            return 'ai';
+        }
+        if ( false !== strpos( $route, 'import' ) || false !== strpos( $action, 'import' ) || wp_doing_cron() ) {
+            return 'import';
+        }
+
+        return 'other';
+    }
+
+    /**
+     * Send `activation/funnel_created` for the first funnel this site makes.
+     *
+     * Runs at shutdown. Before 3.14 this only fired for "create from scratch",
+     * so template imports — the setup wizard's own path — never counted.
+     */
+    public function flush_funnel_created(): void {
+        if ( empty( $this->pending_funnels ) || ! $this->client ) {
+            return;
+        }
+
+        $funnel_id = (int) array_key_first( $this->pending_funnels );
+        $source    = $this->pending_funnels[ $funnel_id ];
+        $this->pending_funnels = [];
+
+        // The post may have been rolled back or deleted since.
+        if ( WPFNL_FUNNELS_POST_TYPE !== get_post_type( $funnel_id ) ) {
+            return;
+        }
+
         if ( ! $this->claim_once_per_site( 'funnel_created' ) ) {
             return;
         }
+
+        $properties = [
+            'funnel_id'   => $funnel_id,
+            'funnel_type' => sanitize_key( (string) get_post_meta( $funnel_id, '_wpfnl_funnel_type', true ) ) ?: 'unknown',
+            'source'      => $source,
+            // False on sites whose earlier funnels predate this event covering
+            // every creation route; leave those out of activation rates.
+            'is_first_funnel' => ! $this->has_older_funnel( $funnel_id ),
+            '__timestamp' => $this->current_timestamp(),
+        ];
+
+        $installed = (int) get_option( 'wpfunnels_installed_time', 0 );
+        if ( $installed > 0 ) {
+            $properties['days_since_install'] = round( max( 0, time() - $installed ) / DAY_IN_SECONDS, 1 );
+        }
+
+        $properties = array_merge( $properties, $this->nudge_attribution() );
+
         try {
-            $this->client->track( 'activation/funnel_created', [
-                'funnel_id'   => absint( $funnel_id ),
-                'funnel_type' => sanitize_text_field( (string) $funnel_type ),
-                '__timestamp' => $this->current_timestamp(),
-            ] );
+            $this->client->track( 'activation/funnel_created', $properties );
+        } catch ( \Exception $e ) {
+            // Failure-safe.
+        }
+    }
+
+    /**
+     * Whether the site already had a funnel, Store Checkouts aside, before
+     * this one. Trashed funnels count: they were still created.
+     *
+     * @param int $funnel_id Funnel ID.
+     * @return bool
+     */
+    private function has_older_funnel( int $funnel_id ): bool {
+        global $wpdb;
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- runs once per site, when the one-time event is sent.
+        return (bool) $wpdb->get_var(
+            $wpdb->prepare(
+                "SELECT p.ID FROM {$wpdb->posts} p
+                 LEFT JOIN {$wpdb->postmeta} t ON t.post_id = p.ID AND t.meta_key = '_wpfnl_funnel_type'
+                 WHERE p.post_type = %s
+                   AND p.ID < %d
+                   AND p.post_status <> 'auto-draft'
+                   AND ( t.meta_value IS NULL OR t.meta_value <> 'store_checkout' )
+                 LIMIT 1",
+                WPFNL_FUNNELS_POST_TYPE,
+                $funnel_id
+            )
+        );
+    }
+
+    /**
+     * The nudge last clicked before now, if it is recent enough to credit.
+     *
+     * @return array `last_nudge` and `hours_since_nudge`, or empty.
+     */
+    private function nudge_attribution(): array {
+        $last = get_option( self::LAST_NUDGE_OPTION );
+        if ( ! is_array( $last ) || empty( $last['nudge'] ) || empty( $last['time'] ) ) {
+            return [];
+        }
+
+        $elapsed = time() - (int) $last['time'];
+        if ( $elapsed < 0 || $elapsed > self::NUDGE_ATTRIBUTION_WINDOW ) {
+            return [];
+        }
+
+        return [
+            'last_nudge'        => sanitize_key( $last['nudge'] ),
+            'hours_since_nudge' => round( $elapsed / HOUR_IN_SECONDS, 1 ),
+        ];
+    }
+
+    /**
+     * Record a nudge being viewed, clicked or (for emails) sent.
+     *
+     * Sized to stay quiet: a view is sent once per nudge per site, a click at
+     * most once per nudge per user per day, a send once per email. The
+     * caller has already checked the nudge against its allow-list.
+     *
+     * @param string $nudge Nudge key, e.g. dashboard_hero or email_d3.
+     * @param string $event viewed, clicked or sent.
+     */
+    public function track_nudge( string $nudge, string $event ): void {
+        $nudge = sanitize_key( $nudge );
+        if ( '' === $nudge ) {
+            return;
+        }
+
+        if ( 'clicked' === $event ) {
+            // Kept even without consent: it never leaves the site, and is only
+            // read to label the funnel_created event if consent is given.
+            update_option( self::LAST_NUDGE_OPTION, [ 'nudge' => $nudge, 'time' => time() ], false );
+        }
+
+        if ( ! $this->client || ! $this->has_consent() ) {
+            return;
+        }
+
+        $properties = [ 'nudge' => $nudge, '__timestamp' => $this->current_timestamp() ];
+
+        switch ( $event ) {
+            case 'viewed':
+                if ( ! $this->claim_once_per_site( 'nudge_viewed_' . $nudge ) ) {
+                    return;
+                }
+                $name = 'activation/nudge_viewed';
+                break;
+
+            case 'clicked':
+                $throttle = 'wpfnl_nudge_click_' . md5( $nudge . '|' . get_current_user_id() );
+                if ( get_transient( $throttle ) ) {
+                    return;
+                }
+                set_transient( $throttle, 1, DAY_IN_SECONDS );
+                $name = 'activation/nudge_clicked';
+                break;
+
+            case 'sent':
+                $name = 'activation/nudge_email_sent';
+                break;
+
+            default:
+                return;
+        }
+
+        try {
+            $this->client->track( $name, $properties );
         } catch ( \Exception $e ) {
             // Failure-safe.
         }

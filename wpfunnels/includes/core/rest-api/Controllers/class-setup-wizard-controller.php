@@ -102,6 +102,13 @@ class SetupWizardController extends Wpfnl_REST_Controller {
                             'sanitize_callback' => 'absint',
                             'default'           => 0,
                         ),
+                        'funnel_id' => array(
+                            'description'       => __( 'Funnel the wizard saved before the user left, if any.', 'wpfnl' ),
+                            'type'              => 'integer',
+                            'required'          => false,
+                            'sanitize_callback' => 'absint',
+                            'default'           => 0,
+                        ),
                     ),
                 ),
             )
@@ -177,6 +184,154 @@ class SetupWizardController extends Wpfnl_REST_Controller {
                 ),
             )
         );
+
+        register_rest_route(
+            $this->namespace,
+            '/' . $this->rest_base . '/draft-checkout',
+            array(
+                array(
+                    'methods'             => WP_REST_Server::CREATABLE,
+                    'callback'            => array( $this, 'create_draft_checkout' ),
+                    'permission_callback' => array( $this, 'can_build_funnels' ),
+                    'args'                => array(
+                        'source' => array(
+                            'description'       => __( 'Which choice on the template step asked for the draft.', 'wpfnl' ),
+                            'type'              => 'string',
+                            'required'          => true,
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => \WPFunnels\Activation\Wizard_Draft_Checkout::SOURCES,
+                        ),
+                    ),
+                ),
+            )
+        );
+
+        register_rest_route(
+            $this->namespace,
+            '/' . $this->rest_base . '/track-template',
+            array(
+                array(
+                    'methods'             => WP_REST_Server::CREATABLE,
+                    'callback'            => array( $this, 'track_template' ),
+                    'permission_callback' => function () {
+                        return current_user_can( 'manage_options' );
+                    },
+                    'args'                => array(
+                        'event'          => array(
+                            'type'              => 'string',
+                            'required'          => true,
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => array( 'viewed', 'selected', 'load_failed' ),
+                        ),
+                        'context'        => array(
+                            'type'              => 'string',
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => array( 'grid', 'preview' ),
+                            'default'           => 'grid',
+                        ),
+                        'choice'         => array(
+                            'type'              => 'string',
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => array( 'template', 'scratch', 'skip', 'exit_draft' ),
+                            'default'           => 'template',
+                        ),
+                        'reason'         => array(
+                            'type'              => 'string',
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => array( 'timeout', 'unreachable', 'empty', 'image', 'import' ),
+                            'default'           => 'unreachable',
+                        ),
+                        'template_id'    => array(
+                            'type'              => 'integer',
+                            'sanitize_callback' => 'absint',
+                            'default'           => 0,
+                        ),
+                        'position'       => array(
+                            'type'              => 'integer',
+                            'sanitize_callback' => 'absint',
+                            'default'           => 0,
+                        ),
+                        'template_count' => array(
+                            'type'              => 'integer',
+                            'sanitize_callback' => 'absint',
+                            'default'           => 0,
+                        ),
+                        'load_ms'        => array(
+                            'type'              => 'integer',
+                            'sanitize_callback' => 'absint',
+                            'default'           => 0,
+                        ),
+                        'is_recommended' => array(
+                            'type'    => 'boolean',
+                            'default' => false,
+                        ),
+                        'from_preview'   => array(
+                            'type'    => 'boolean',
+                            'default' => false,
+                        ),
+                        'builder'        => array(
+                            'type'              => 'string',
+                            'sanitize_callback' => 'sanitize_key',
+                            'enum'              => array( 'gutenberg', 'elementor', 'divi-builder', 'bricks', 'oxygen' ),
+                            'default'           => 'gutenberg',
+                        ),
+                    ),
+                ),
+            )
+        );
+    }
+
+    /**
+     * Who may have the wizard build a funnel: an admin who may also manage
+     * funnels, as every other route that creates one requires.
+     *
+     * @return bool
+     */
+    public function can_build_funnels() {
+        return current_user_can( 'manage_options' )
+            && \WPFunnels\Wpfnl_functions::wpfnl_rest_check_manager_permissions( 'funnels' );
+    }
+
+    /**
+     * Build (or find again) the wizard's draft Store Checkout.
+     *
+     * @param WP_REST_Request $request Request.
+     * @return \WP_REST_Response|\WP_Error
+     */
+    public function create_draft_checkout( WP_REST_Request $request ) {
+        $result = \WPFunnels\Activation\Wizard_Draft_Checkout::create( (string) $request['source'] );
+
+        return is_wp_error( $result ) ? $result : rest_ensure_response( $result );
+    }
+
+    /**
+     * Receive a template step event: the grid or a preview shown, a choice
+     * made, or templates that would not load.
+     *
+     * @param WP_REST_Request $request Request.
+     * @return \WP_REST_Response
+     */
+    public function track_template( WP_REST_Request $request ) {
+        $telemetry = \WPFunnels\Tracking\Telemetry::instance();
+        if ( $telemetry ) {
+            $telemetry->track_template_event(
+                array(
+                    'event'          => (string) $request['event'],
+                    'context'        => (string) $request['context'],
+                    'choice'         => (string) $request['choice'],
+                    'reason'         => (string) $request['reason'],
+                    'template_id'    => (int) $request['template_id'],
+                    'position'       => (int) $request['position'],
+                    'template_count' => (int) $request['template_count'],
+                    'load_ms'        => (int) $request['load_ms'],
+                    'is_recommended' => (bool) $request['is_recommended'],
+                    'from_preview'   => (bool) $request['from_preview'],
+                    'builder'        => (string) $request['builder'],
+                )
+            );
+        }
+
+        return rest_ensure_response( array( 'success' => true ) );
     }
 
     /**
@@ -234,6 +389,20 @@ class SetupWizardController extends Wpfnl_REST_Controller {
         if ( $telemetry ) {
             $telemetry->save_consent( $consented );
         }
+
+        /**
+         * Fires after the setup wizard saves the data-sharing choice.
+         *
+         * Activation_Nudges enrols the admin in the setup-tips emails here,
+         * because the consent box is what they agreed to them with.
+         *
+         * @since 3.14.0
+         *
+         * @param bool $consented Whether the box was ticked.
+         * @param int  $user_id   The admin running the wizard.
+         */
+        do_action( 'wpfunnels/telemetry_consent_saved', $consented, get_current_user_id() );
+
         return rest_ensure_response( array( 'success' => true ) );
     }
 
@@ -261,13 +430,14 @@ class SetupWizardController extends Wpfnl_REST_Controller {
         $telemetry = \WPFunnels\Tracking\Telemetry::instance();
         if ( $telemetry ) {
             if ( 'abandoned' === $data['event_type'] ) {
+                // A funnel ID here is the draft "Save draft & exit" just built.
                 $telemetry->track_onboarding_progress( [
                     'outcome'         => 'exited',
                     'last_step_name'  => $data['step_name'],
                     'last_step_index' => $data['step_index'],
                     'total_steps'     => $data['total_steps'],
                     'goal'            => $data['goal'],
-                    'funnel_id'       => 0,
+                    'funnel_id'       => (int) $request['funnel_id'],
                 ] );
             } elseif ( 'skipped' === $data['event_type'] ) {
                 // User reached the template selection screen but exited without importing

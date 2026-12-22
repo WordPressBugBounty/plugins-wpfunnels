@@ -4,7 +4,6 @@
 namespace WPFunnels\Rest\Controllers;
 
 use WPFunnels\Report\ReportGenerator;
-use WPFunnels\Menu\Wpfnl_Menus;
 use WPFunnels\Wpfnl_functions;
 
 /**
@@ -335,252 +334,38 @@ class DashboardController extends Wpfnl_REST_Controller
 
 
 	/**
-	 * Get onboarding status.
+	 * Get onboarding status: the four activation milestones — funnel created,
+	 * checkout added, funnel published, first order — from Activation_State.
 	 *
-	 * Determines whether the onboarding section should be shown on the dashboard.
-	 * The onboarding is hidden when ALL three conditions are met:
-	 *   1. At least one funnel is published (live)
-	 *   2. At least one funnel contains an order bump (upsell is optional/bonus)
-	 *   3. At least one real order has been placed through any funnel
+	 * The checklist is shown until every milestone is reached or it is
+	 * dismissed. `has_funnel` is always returned, dismissed or not: with no
+	 * funnel the dashboard shows its empty state, which cannot be dismissed.
 	 *
-	 * Also returns individual step completion states for the checklist.
+	 * Before 3.14 this walked every funnel's steps and post meta on each call;
+	 * the state is now a few LIMIT 1 queries, cached until something changes.
 	 *
 	 * @return \WP_REST_Response
 	 * @since 3.9.5
+	 * @since 3.14.0 Four milestones from Activation_State.
 	 */
 	public function get_onboarding_status()
 	{
-		// ── Check if onboarding has been dismissed ──
-		$is_dismissed = get_transient( 'wpfnl_onboarding_dismissed' );
-		if ( $is_dismissed ) {
-			$this->remember_onboarding_visibility( false );
+		$state        = \WPFunnels\Activation\Activation_State::get();
+		$is_dismissed = (bool) get_transient( 'wpfnl_onboarding_dismissed' );
+		$show         = ! $is_dismissed && ! $state['is_complete'];
 
-			return rest_ensure_response( array(
-				'success' => true,
-				'show_onboarding' => false,
-				'steps' => array(),
-				'completed_count' => 0,
-				'total_steps' => 0,
-				'progress_percent' => 0,
-			) );
-		}
+		$this->remember_onboarding_visibility( $show || ! $state['has_funnel'] );
 
-		$is_wc_active = class_exists('WooCommerce');
-		$has_live_funnel = false;
-		$has_order_bump = false;
-		$has_upsell = false;
-		$has_real_order = false;
-		$has_funnel_created = false;
-		$has_store_checkout_created = false;
-
-		// Meta query to exclude store checkout funnels
-		$exclude_sc_meta = array(
-			'relation' => 'OR',
-			array(
-				'key'     => '_wpfnl_funnel_type',
-				'compare' => 'NOT EXISTS',
-			),
-			array(
-				'key'     => '_wpfnl_funnel_type',
-				'value'   => 'store_checkout',
-				'compare' => '!=',
-			),
-		);
-
-		// ── Step 1: Check for published funnels (excluding store checkouts) ──
-		$funnels = get_posts(array(
-			'post_type' => WPFNL_FUNNELS_POST_TYPE,
-			'post_status' => 'publish',
-			'numberposts' => -1,
-			'fields' => 'ids',
-			'meta_query' => $exclude_sc_meta,
-		));
-
-		if (!empty($funnels)) {
-			$has_funnel_created = true;
-			$has_live_funnel = true;
-		}
-
-		// Also check for draft funnels (counts as "created" but not "live")
-		if (!$has_funnel_created) {
-			$draft_funnels = get_posts(array(
-				'post_type' => WPFNL_FUNNELS_POST_TYPE,
-				'post_status' => array('publish', 'draft'),
-				'numberposts' => 1,
-				'fields' => 'ids',
-				'meta_query' => $exclude_sc_meta,
-			));
-			$has_funnel_created = !empty($draft_funnels);
-		}
-
-		// ── Check for store checkout funnels separately ──
-		$sc_funnels = get_posts(array(
-			'post_type'   => WPFNL_FUNNELS_POST_TYPE,
-			'post_status' => array('publish', 'draft'),
-			'numberposts' => 1,
-			'fields'      => 'ids',
-			'meta_query'  => array(
-				array(
-					'key'   => '_wpfnl_funnel_type',
-					'value' => 'store_checkout',
-				),
-			),
-		));
-		$has_store_checkout_created = !empty($sc_funnels);
-
-		// ── Step 2: Check for order bump & upsell across all published funnels ──
-		if (!empty($funnels)) {
-			foreach ($funnels as $funnel_id) {
-				$steps = Wpfnl_functions::get_steps($funnel_id);
-
-				if (!is_array($steps) || empty($steps)) {
-					continue;
-				}
-
-				foreach ($steps as $step) {
-					$step_id = isset($step['id']) ? $step['id'] : 0;
-					$step_type = isset($step['step_type']) ? $step['step_type'] : '';
-
-					// Check for order bump on checkout steps
-					if ('checkout' === $step_type && !$has_order_bump) {
-						$ob_settings = get_post_meta($step_id, 'order-bump-settings', true);
-						if (!empty($ob_settings) && is_array($ob_settings)) {
-							$is_multidimensional = Wpfnl_functions::check_array_is_multidimentional($ob_settings);
-							if ($is_multidimensional) {
-								foreach ($ob_settings as $ob) {
-									if (!empty($ob['product']) && !empty($ob['isEnabled'])) {
-										$has_order_bump = true;
-										break;
-									}
-								}
-							}
-							else {
-								// Single OB (legacy format)
-								if (!empty($ob_settings['product'])) {
-									$has_order_bump = true;
-								}
-							}
-						}
-					}
-
-					// Check for upsell step
-					if ('upsell' === $step_type) {
-						$has_upsell = true;
-					}
-				}
-
-				// If we already found both, no need to check more funnels
-				if ($has_order_bump && $has_upsell) {
-					break;
-				}
-			}
-		}
-
-		// ── Build the checklist deep links ──
-		// The checklist actions should drop the user into the place where the step
-		// actually gets done, rather than the funnel list: the order bump tab of the
-		// newest funnel's checkout step, and the canvas of that funnel for the upsell.
-		// Drafts count too — a funnel does not need to be live to be worked on.
-		$order_bump_url     = '';
-		$funnel_builder_url = '';
-		$recent_funnels     = get_posts(array(
-			'post_type'   => WPFNL_FUNNELS_POST_TYPE,
-			'post_status' => array('publish', 'draft'),
-			'numberposts' => 10,
-			'orderby'     => 'date',
-			'order'       => 'DESC',
-			'fields'      => 'ids',
-			'meta_query'  => $exclude_sc_meta,
-		));
-
-		if (!empty($recent_funnels)) {
-			// The upsell step is added on the canvas, so that is where its action goes.
-			$funnel_builder_url = Wpfnl_Menus::react_canvas_url($recent_funnels[0]);
-		}
-
-		foreach ($recent_funnels as $recent_funnel_id) {
-			$recent_steps = Wpfnl_functions::get_steps($recent_funnel_id);
-
-			if (!is_array($recent_steps) || empty($recent_steps)) {
-				continue;
-			}
-
-			foreach ($recent_steps as $recent_step) {
-				$recent_step_type = isset($recent_step['step_type']) ? $recent_step['step_type'] : '';
-				$recent_step_id   = isset($recent_step['id']) ? (int)$recent_step['id'] : 0;
-
-				if ('checkout' !== $recent_step_type || !$recent_step_id) {
-					continue;
-				}
-
-				// The deep link tells the canvas which step settings drawer and
-				// tab to open once the funnel's steps have loaded.
-				$order_bump_url = Wpfnl_Menus::react_canvas_url(
-					$recent_funnel_id,
-					array(
-						'step' => $recent_step_id,
-						'open' => 'settings',
-						'tab'  => 'order-bump',
-					)
-				);
-				break 2;
-			}
-		}
-
-		// ── Step 3: Check for real orders through funnels ──
-		if ($is_wc_active && !empty($funnels)) {
-			global $wpdb;
-			$stats_table = $wpdb->prefix . 'wpfnl_stats';
-
-			// Check if stats table exists
-			$table_exists = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $stats_table));
-			if ($table_exists) {
-				$order_count = $wpdb->get_var(
-					"SELECT COUNT(id) FROM {$stats_table} WHERE status IN ('completed', 'processing') LIMIT 1"
-				);
-				$has_real_order = (int)$order_count > 0;
-			}
-		}
-
-		// ── Determine if onboarding should be shown ──
-		// Hide onboarding only when ALL conditions are met:
-		//   - At least 1 live funnel
-		//   - Has an order bump (upsell is optional)
-		//   - Has at least 1 real order
-		$should_hide_onboarding = $has_live_funnel && $has_order_bump && $has_real_order;
-
-		// ── Build checklist step completion data ──
-		$completed_count = 0;
-		$steps_status = array(
-			'store_checkout_created' => $has_store_checkout_created,
-			'funnel_created' => $has_funnel_created,
-			'order_bump_added' => $has_order_bump,
-			'upsell_added' => $has_upsell,
-			'test_order_placed' => $has_real_order,
-			'funnel_live' => $has_live_funnel,
-		);
-
-		foreach ($steps_status as $status) {
-			if ($status) {
-				$completed_count++;
-			}
-		}
-
-		$total_steps = count($steps_status);
-		$progress_percent = $total_steps > 0 ? round(($completed_count / $total_steps) * 100) : 0;
-
-		$this->remember_onboarding_visibility( !$should_hide_onboarding );
-
-		return rest_ensure_response(array(
-			'success' => true,
-			'show_onboarding' => !$should_hide_onboarding,
-			'steps' => $steps_status,
-			'completed_count' => $completed_count,
-			'total_steps' => $total_steps,
-			'progress_percent' => $progress_percent,
-			'order_bump_url' => $order_bump_url,
-			'funnel_builder_url' => $funnel_builder_url,
-		));
+		return rest_ensure_response( array(
+			'success'          => true,
+			'show_onboarding'  => $show,
+			'has_funnel'       => $state['has_funnel'],
+			'steps'            => $state['steps'],
+			'completed_count'  => $state['completed'],
+			'total_steps'      => $state['total'],
+			'progress_percent' => $state['total'] > 0 ? (int) round( ( $state['completed'] / $state['total'] ) * 100 ) : 0,
+			'urls'             => $state['urls'],
+		) );
 	}
 
 	/**

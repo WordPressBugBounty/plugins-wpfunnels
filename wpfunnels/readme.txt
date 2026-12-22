@@ -5,7 +5,7 @@ Tags: funnel builder, woocommerce checkout, order bump, woocommerce funnel build
 Requires at least: 6.1
 Tested up to:  7.2
 Requires PHP: 7.4
-Stable tag: 3.13.13
+Stable tag: 3.13.14
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 
@@ -576,6 +576,14 @@ The Patchstack team helps validate, triage, and handle any security vulnerabilit
 8. The Visual Funnel Canvas
 
 == Changelog ==
+= 3.13.14 (2026-12-22) =
+- New: Sites with no funnel now see a "Create your first funnel in 2 minutes" button on the dashboard.
+- New: Optional setup tip emails on day 1, 3 and 7 for admins who opted in during the setup wizard.
+- Improved: Redesigned the Choose template onboarding step with a recommended design and a Start from scratch option.
+- Improved: Simplified the getting started checklist to create funnel, add checkout, publish and first order.
+- Improved: Templates load faster during onboarding.
+- Improved: Hardened attribute handling in the Next Step Button block.
+
 = 3.13.13 (2026-12-18) =
 - New: Funnel checkout steps now support WooCommerce Checkout blocks, including discounts and order bumps.
 - New: Added checkout form options: Match Store, Classic Checkout, and Block Checkout.

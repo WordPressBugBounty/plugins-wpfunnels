@@ -555,7 +555,7 @@ class Notice {
      * @since  2.6.1
      */
     public function wpfnl_delete_promotional_banner( $payload ){
-        update_option('_is_show_black_friday_26_banner', 'no' );
+        update_option('_is_show_holiday_2026_banner', 'no' );
         return [
             'success' => true,
         ];

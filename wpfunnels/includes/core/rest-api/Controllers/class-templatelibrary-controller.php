@@ -379,8 +379,9 @@ class TemplateLibraryController extends Wpfnl_REST_Controller {
 		);
 		$funnel_template_type = isset( $type_map[ $type_param ] ) ? $type_map[ $type_param ] : $type_param;
 
-		$step                 = isset( $_GET['step'] ) ? $_GET['step'] : false;
-		$builder              = isset( $_GET['builder'] ) ? $_GET['builder'] : false;
+		// Both end up in option and cache key names, so only slug characters.
+		$step                 = isset( $_GET['step'] ) ? sanitize_key( wp_unslash( $_GET['step'] ) ) : false;
+		$builder              = isset( $_GET['builder'] ) ? sanitize_key( wp_unslash( $_GET['builder'] ) ) : false;
 		if( 'yes' === $store_checkout_param ) {
 			$funnel_template_type = 'store_checkout';
 		}
@@ -477,6 +478,18 @@ class TemplateLibraryController extends Wpfnl_REST_Controller {
 		// single request. An explicit refresh always goes out to the network.
 		if ( false !== $data && ! $force_update ) {
 			return;
+		}
+
+		// The cache has lapsed but this version stored the templates before:
+		// serve those now and fetch fresh ones off the request, rather than
+		// keep an admin (or the setup wizard) waiting on the template server.
+		if ( $type && false === $data && ! $force_update ) {
+			$stored = get_option( WPFNL_TEMPLATES_OPTION_KEY . '_' . $type . '_' . $builder_type );
+			if ( is_array( $stored ) && ! empty( $stored['templates'] ) && isset( $stored['plugin_version'] ) && WPFNL_VERSION === $stored['plugin_version'] ) {
+				set_transient( $cache_key, $stored, HOUR_IN_SECONDS );
+				self::schedule_refresh( $type, $builder_type );
+				return;
+			}
 		}
 		if ( $type && ( $force_update || false === $data ) ) {
 			if ( false === $data ) {
@@ -604,12 +617,58 @@ class TemplateLibraryController extends Wpfnl_REST_Controller {
 			$data['templates']  = $templates;
 			$data['steps']      = $steps;
 			$data['categories'] = $categories_data['data'];
+			// Lets a later lapsed cache be served while it refreshes (above).
+			$data['plugin_version'] = WPFNL_VERSION;
 			update_option( WPFNL_TEMPLATES_OPTION_KEY . '_' . $type . '_' . $builder_type, $data, 'no' );
 			set_transient( $cache_key, $data, 24 * HOUR_IN_SECONDS );
 			return false;
 		}
 	}
 
+
+
+	/**
+	 * Action that refreshes stored templates in the background.
+	 */
+	const REFRESH_HOOK = 'wpfunnels_refresh_remote_templates';
+
+	/**
+	 * Queue one background refresh of a template list.
+	 *
+	 * @param string $type    Template type, e.g. store_checkout.
+	 * @param string $builder Builder slug.
+	 * @since 3.14.0
+	 */
+	public static function schedule_refresh( $type, $builder ) {
+		$args = array( sanitize_key( (string) $type ), sanitize_key( (string) $builder ) );
+
+		if ( function_exists( 'as_enqueue_async_action' ) && function_exists( 'as_next_scheduled_action' ) ) {
+			if ( false === as_next_scheduled_action( self::REFRESH_HOOK, $args, 'wpfunnels' ) ) {
+				as_enqueue_async_action( self::REFRESH_HOOK, $args, 'wpfunnels' );
+			}
+			return;
+		}
+
+		if ( ! wp_next_scheduled( self::REFRESH_HOOK, $args ) ) {
+			wp_schedule_single_event( time(), self::REFRESH_HOOK, $args );
+		}
+	}
+
+	/**
+	 * Refresh one stored template list from the template server.
+	 *
+	 * @param string $type    Template type.
+	 * @param string $builder Builder slug.
+	 * @since 3.14.0
+	 */
+	public static function refresh_templates( $type, $builder ) {
+		$type    = sanitize_key( (string) $type );
+		$builder = sanitize_key( (string) $builder );
+
+		if ( $type && $builder ) {
+			self::get_funnels( $type, false, array(), true, $builder );
+		}
+	}
 
 
 	/**

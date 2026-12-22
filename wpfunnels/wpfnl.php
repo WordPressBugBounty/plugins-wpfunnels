@@ -15,7 +15,7 @@
  * Plugin Name:       WPFunnels
  * Plugin URI:        https://getwpfunnels.com
  * Description:       Easiest 💥 Sales Funnel Builder 💥 For WordPress & WooCommerce by WPFunnels - Generate Leads & Craft A Highly-Converting Sales Journey In Minutes
- * Version:           3.13.13
+ * Version:           3.13.14
  * Author:            WPFunnels Team
  * Author URI:        https://getwpfunnels.com
  * License:           GPL-2.0+
@@ -40,7 +40,7 @@ if (!defined('WPINC')) {
  */
 
 if (!defined('WPFNL_VERSION')) {
-	define('WPFNL_VERSION', '3.13.13');
+	define('WPFNL_VERSION', '3.13.14');
 }
 
 if (!defined('WPFNL_FILE')) {
@@ -171,6 +171,16 @@ require_once plugin_dir_path(__FILE__) . 'vendor/autoload.php';
 require_once plugin_dir_path(__FILE__) . 'includes/core/Tracking/class-wpfnl-activity-trail.php';
 require_once plugin_dir_path(__FILE__) . 'includes/core/Tracking/class-wpfnl-telemetry.php';
 Telemetry::init();
+
+require_once plugin_dir_path(__FILE__) . 'includes/core/Activation/class-wpfnl-activation-state.php';
+require_once plugin_dir_path(__FILE__) . 'includes/core/Activation/class-wpfnl-activation-nudges.php';
+require_once plugin_dir_path(__FILE__) . 'includes/core/Activation/class-wpfnl-wizard-draft-checkout.php';
+\WPFunnels\Activation\Activation_Nudges::init();
+
+// Background refresh of stored template lists (TemplateLibraryController::schedule_refresh()).
+add_action( 'wpfunnels_refresh_remote_templates', function ( $type = '', $builder = '' ) {
+	\WPFunnels\Rest\Controllers\TemplateLibraryController::refresh_templates( $type, $builder );
+}, 10, 2 );
 
 
 
